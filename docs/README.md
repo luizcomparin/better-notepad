@@ -21,13 +21,13 @@ Substituto do Bloco de Notas do Windows, o mais leve possível. A leveza é a pr
 - **Stack:** Rust, Win32 nativo (`windows-sys`), RichEdit em modo texto puro, SQLite embutido (`rusqlite`).
 - **Plataforma:** Windows 11 x64. Linux e Mac são desejáveis no futuro.
 - **Idioma:** interface, comentários, commits e documentação em português; identificadores em inglês.
-- **Estado (dezembro de 2026):** v1 completa, com base, paridade com o Bloco de Notas clássico, abas e sessão. A próxima etapa são as modificações pedidas pelo usuário.
+- **Estado (dezembro de 2026):** v1 completa (paridade com o Bloco de Notas clássico, abas e sessão). Etapa 4, das modificações pedidas pelo usuário, em andamento: conforto nas abas, arquivos e barra de busca prontos; instalação pendente (ver [backlog.md](backlog.md)).
 
 | | Meta | Última medição |
 |---|---|---|
 | Abertura | menos de 50 ms | cerca de 100 ms; 280 ms na primeira vez |
-| RAM | menos de 20 MB | 24 MB, sendo uns 4 MB privados |
-| `.exe` | até 3 MB | 1,5 MB |
+| RAM | menos de 20 MB | 25 MB, sendo uns 4 MB privados |
+| `.exe` | até 3 MB | 1,6 MB |
 
 O usuário achou a abertura rápida. A meta de 50 ms não foi atingida, e quase todo o tempo é do próprio Windows (ver [notas.md](notas.md#desempenho)).
 
@@ -40,9 +40,11 @@ O usuário achou a abertura rápida. A meta de 50 ms não foi atingida, e quase 
 | `src/richedit.rs` | Trecho de `richedit.h` declarado à mão |
 | `src/win.rs` | Janela, mensagens, comandos, menus, salvar, barra de status |
 | `src/win/editor.rs` | Operações sobre um RichEdit: texto, seleção, busca, formato |
-| `src/win/tabs.rs` | Lista de abas, abrir/trocar/fechar, barra de abas |
-| `src/win/session.rs` | Ligação com o banco, configurações, conversa entre janelas |
-| `src/win/find.rs` | Diálogos de localizar, substituir e ir para linha |
+| `src/win/tabs.rs` | Lista de abas, abrir/trocar/fechar/reabrir, mudanças no disco, barra de abas |
+| `src/win/session.rs` | Ligação com o banco, configurações, arquivos recentes, conversa entre janelas |
+| `src/win/find.rs` | Barra de localizar e substituir |
+| `src/win/goto.rs` | Diálogo de ir para linha |
+| `src/win/drop.rs` | Arrastar arquivos para a janela |
 | `src/win/print.rs` | Impressão e configuração de página |
 | `src/win/theme.rs` | Tema claro/escuro e menu escuro |
 | `build.rs`, `app.rc`, `app.manifest`, `icon.ico` | Ícone, manifesto e opções do linker |
@@ -55,6 +57,7 @@ O usuário achou a abertura rápida. A meta de 50 ms não foi atingida, e quase 
 | Criar um comando de menu ou atalho | `win.rs`: constante do ID, `command`, `create_menu` e a lista `accels` em `run`; `update_menu` se ele puder ficar marcado ou desabilitado |
 | Criar uma configuração lembrada | `session.rs`: `load_settings` e `save_settings` |
 | Guardar algo novo por aba | `Tab` e `snapshot` em `tabs.rs`; `SavedTab` e a tabela `tabs` em `store.rs` (o banco do usuário já existe: ver [notas.md](notas.md#banco)) |
+| Mudar a busca | `find.rs` para a barra e suas teclas; `Query` em `editor.rs` para a busca em si |
 | Mudar cores | `theme.rs`: `DARK_COLORS` e `colors` |
 | Suportar outra codificação | `document.rs`: `Encoding`, sempre no fim de `ALL` (o banco guarda o índice) |
 

@@ -1,211 +1,372 @@
-//! Diálogos de localizar/substituir (os nativos do Windows) e de ir para linha.
+//! Barra de localizar e substituir, entre as abas e o editor.
+//!
+//! Os campos e botões são controles de verdade, para o teclado funcionar; só a aparência é nossa.
 
 use super::editor::{self, Query};
-use super::{message, send, Ui};
-use crate::richedit::CHARRANGE;
-use std::cell::{Cell, RefCell};
+use super::{layout, scale, send, status_font, theme, wide, Ui};
+use std::cell::Cell;
 use std::mem::{size_of, zeroed};
-use std::ptr::null_mut;
+use std::ptr::{null, null_mut};
 use windows_sys::core::w;
 use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::UI::Controls::Dialogs::*;
-use windows_sys::Win32::UI::Controls::EM_SETSEL;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Controls::Dialogs::{FR_MATCHCASE, FR_WHOLEWORD};
+use windows_sys::Win32::UI::Controls::*;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-const TEXT_LEN: usize = 512;
-const OPTIONS: u32 = FR_DOWN | FR_MATCHCASE | FR_WHOLEWORD;
+const WHAT: u16 = 1;
+const WITH: u16 = 2;
+const PREVIOUS: u16 = 3;
+const NEXT: u16 = 4;
+const MATCH_CASE: u16 = 5;
+const WHOLE_WORD: u16 = 6;
+const CLOSE: u16 = 7;
+const REPLACE: u16 = 8;
+const REPLACE_ALL: u16 = 9;
+const RESULT: u16 = 10;
 
-/// Última busca. O Windows escreve nela enquanto o diálogo está aberto, por isso o endereço é fixo.
-struct Search {
-    dialog: FINDREPLACEW,
-    what: [u16; TEXT_LEN],
-    with: [u16; TEXT_LEN],
+/// ID, texto e largura dos botões de cada linha, da esquerda para a direita.
+const FIRST_ROW: [(u16, &str, i32); 4] =
+    [(PREVIOUS, "↑", 30), (NEXT, "↓", 30), (MATCH_CASE, "Aa", 34), (WHOLE_WORD, "Palavra", 62)];
+const SECOND_ROW: [(u16, &str, i32); 2] = [(REPLACE, "Substituir", 78), (REPLACE_ALL, "Substituir tudo", 106)];
+const ROW: i32 = 36;
+// De winuser.h; o windows-sys só as tem junto com serviços do sistema.
+const SS_LEFTNOWORDWRAP: u32 = 0xC;
+const SS_CENTERIMAGE: u32 = 0x200;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Hidden,
+    Find,
+    Replace,
 }
 
 thread_local! {
-    static SEARCH: Cell<*mut Search> = const { Cell::new(null_mut()) };
-    static DIALOG: Cell<HWND> = const { Cell::new(null_mut()) };
-    static REPLACING: Cell<bool> = const { Cell::new(false) };
-    static MESSAGE: Cell<u32> = const { Cell::new(0) };
+    static BAR: Cell<HWND> = const { Cell::new(null_mut()) };
+    static MODE: Cell<Mode> = const { Cell::new(Mode::Hidden) };
+    static FLAGS: Cell<u32> = const { Cell::new(0) };
+    static FONT: Cell<HFONT> = const { Cell::new(null_mut()) };
 }
 
-/// Se a mensagem era do diálogo aberto, ele já a tratou.
-pub unsafe fn dialog_message(msg: &MSG) -> bool {
-    let dialog = DIALOG.get();
-    !dialog.is_null() && IsDialogMessageW(dialog, msg) != 0
+unsafe fn control(id: u16) -> HWND {
+    GetDlgItem(BAR.get(), id as i32)
 }
 
-unsafe fn search() -> *mut Search {
-    if SEARCH.get().is_null() {
-        let search = Box::into_raw(Box::new(zeroed::<Search>()));
-        (*search).dialog.Flags = FR_DOWN;
-        SEARCH.set(search);
+pub fn height(ui: Ui) -> i32 {
+    match MODE.get() {
+        Mode::Hidden => 0,
+        Mode::Find => scale(ui, ROW),
+        Mode::Replace => scale(ui, ROW * 2),
     }
-    SEARCH.get()
 }
 
-fn until_nul(buffer: &[u16]) -> Vec<u16> {
-    buffer.iter().copied().take_while(|&u| u != 0).collect()
-}
-
-pub unsafe fn open(ui: Ui, replacing: bool) {
-    if !DIALOG.get().is_null() {
-        if REPLACING.get() == replacing {
-            SetFocus(DIALOG.get());
-            return;
-        }
-        DestroyWindow(DIALOG.get());
-    }
-    let search = search();
-    let selected: Vec<u16> = editor::selected_text(ui.edit()).encode_utf16().collect();
-    if !selected.is_empty() && selected.len() < TEXT_LEN && !selected.contains(&(b'\n' as u16)) {
-        (*search).what = [0; TEXT_LEN];
-        (&mut (*search).what)[..selected.len()].copy_from_slice(&selected);
-    }
-    (*search).dialog = FINDREPLACEW {
-        lStructSize: size_of::<FINDREPLACEW>() as u32,
-        hwndOwner: ui.main,
-        Flags: (*search).dialog.Flags & OPTIONS,
-        lpstrFindWhat: (&raw mut (*search).what).cast(),
-        lpstrReplaceWith: (&raw mut (*search).with).cast(),
-        wFindWhatLen: (TEXT_LEN * 2) as u16,
-        wReplaceWithLen: (TEXT_LEN * 2) as u16,
+unsafe fn create(ui: Ui) {
+    let instance = GetModuleHandleW(null());
+    let class = WNDCLASSEXW {
+        cbSize: size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(wndproc),
+        hInstance: instance,
+        hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+        lpszClassName: w!("BetterNotepadFind"),
         ..zeroed()
     };
-    MESSAGE.set(RegisterWindowMessageW(w!("commdlg_FindReplace")));
-    REPLACING.set(replacing);
-    let dialog = &raw mut (*search).dialog;
-    DIALOG.set(if replacing { ReplaceTextW(dialog) } else { FindTextW(dialog) });
+    RegisterClassExW(&class);
+    let bar = CreateWindowExW(
+        WS_EX_CONTROLPARENT, class.lpszClassName, null(), WS_CHILD | WS_CLIPCHILDREN,
+        0, 0, 0, 0, ui.main, null_mut(), instance, null(),
+    );
+    BAR.set(bar);
+    let add = |class: &str, id: u16, text: &str, style: u32| unsafe {
+        CreateWindowExW(
+            0, wide(class).as_ptr(), wide(text).as_ptr(), WS_CHILD | WS_VISIBLE | style,
+            0, 0, 0, 0, bar, id as usize as HMENU, instance, null(),
+        )
+    };
+    let field = WS_TABSTOP | ES_AUTOHSCROLL as u32;
+    let button = WS_TABSTOP | BS_OWNERDRAW as u32;
+    // A ordem de criação é a da tecla Tab.
+    for (id, hint) in [(WHAT, w!("Localizar")), (WITH, w!("Substituir por"))] {
+        send(add("EDIT", id, "", field), EM_SETCUEBANNER, 1, hint as isize);
+    }
+    for (id, text, _) in FIRST_ROW.into_iter().chain(SECOND_ROW).chain([(CLOSE, "×", 0)]) {
+        add("BUTTON", id, text, button);
+    }
+    add("STATIC", RESULT, "", SS_LEFTNOWORDWRAP | SS_CENTERIMAGE);
 }
 
-/// Trata os botões do diálogo. Devolve `false` se a mensagem não era dele.
-pub unsafe fn handle(ui: Ui, msg: u32) -> bool {
-    if MESSAGE.get() == 0 || msg != MESSAGE.get() {
+/// Abre a barra, ou só muda o foco para ela.
+pub unsafe fn open(ui: Ui, replacing: bool) {
+    if BAR.get().is_null() {
+        create(ui);
+    }
+    MODE.set(if replacing { Mode::Replace } else { Mode::Find });
+    let selected = editor::selected_text(ui.edit());
+    if !selected.is_empty() && selected.len() < 500 && !selected.contains('\n') {
+        SetWindowTextW(control(WHAT), wide(&selected).as_ptr());
+    }
+    show_result("");
+    layout(ui);
+    ShowWindow(BAR.get(), SW_SHOW);
+    SetFocus(control(WHAT));
+    send(control(WHAT), EM_SETSEL, 0, -1);
+}
+
+unsafe fn close(ui: Ui) {
+    MODE.set(Mode::Hidden);
+    // Antes de esconder: o foco não pode ficar num controle invisível.
+    SetFocus(ui.edit());
+    ShowWindow(BAR.get(), SW_HIDE);
+    layout(ui);
+}
+
+/// Posiciona a barra e seus controles.
+pub unsafe fn place(ui: Ui, top: i32, width: i32) {
+    if MODE.get() == Mode::Hidden {
+        return;
+    }
+    let bar = BAR.get();
+    let px = |value| scale(ui, value);
+    MoveWindow(bar, 0, top, width, height(ui), 1);
+    let old = FONT.replace(status_font(ui));
+    let set = |id: u16, x: i32, y: i32, w: i32, h: i32| unsafe {
+        let item = control(id);
+        send(item, WM_SETFONT, FONT.get() as usize, 0);
+        MoveWindow(item, x, y, w.max(0), h, 1);
+    };
+    let buttons: i32 = FIRST_ROW.iter().map(|b| b.2 + 4).sum();
+    let field = (width - px(buttons + 60)).clamp(px(80), px(300));
+    for (row, id, items) in [(0, WHAT, &FIRST_ROW[..]), (1, WITH, &SECOND_ROW[..])] {
+        let y = px(ROW * row);
+        // A moldura do campo é pintada pela barra, em volta do controle.
+        set(id, px(16), y + px(10), field - px(12), px(17));
+        let mut x = px(14) + field;
+        for &(id, _, w) in items {
+            set(id, x, y + px(6), px(w), px(24));
+            x += px(w + 4);
+        }
+        if row == 0 {
+            set(RESULT, x + px(8), y + px(6), width - x - px(48), px(24));
+        }
+        ShowWindow(control(id), if row == 0 || MODE.get() == Mode::Replace { SW_SHOW } else { SW_HIDE });
+    }
+    for (id, _, _) in SECOND_ROW {
+        ShowWindow(control(id), if MODE.get() == Mode::Replace { SW_SHOW } else { SW_HIDE });
+    }
+    set(CLOSE, width - px(36), px(6), px(28), px(24));
+    if !old.is_null() {
+        DeleteObject(old);
+    }
+    InvalidateRect(bar, null(), 1);
+}
+
+// ---------- Buscar ----------
+
+unsafe fn text(id: u16) -> Vec<u16> {
+    let mut buffer = vec![0u16; GetWindowTextLengthW(control(id)) as usize + 1];
+    let len = GetWindowTextW(control(id), buffer.as_mut_ptr(), buffer.len() as i32);
+    buffer.truncate(len as usize + 1);
+    buffer
+}
+
+unsafe fn show_result(text: &str) {
+    SetWindowTextW(control(RESULT), wide(text).as_ptr());
+    InvalidateRect(control(RESULT), null(), 1);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Action {
+    /// O texto procurado mudou: continua a partir da ocorrência atual.
+    Typed,
+    Next,
+    Previous,
+    Replace,
+    ReplaceAll,
+}
+
+unsafe fn run(ui: Ui, action: Action) {
+    let what = text(WHAT);
+    if what.len() <= 1 {
+        show_result("");
+        return;
+    }
+    let mut with = text(WITH);
+    with.pop();
+    let query = Query { what: &what, flags: FLAGS.get() };
+    if action == Action::ReplaceAll {
+        show_result(&match query.replace_all(ui.edit(), &with) {
+            0 => "Nenhum resultado".to_owned(),
+            1 => "1 substituição".to_owned(),
+            count => format!("{count} substituições"),
+        });
+        return;
+    }
+    if action == Action::Replace {
+        query.replace_selection(ui.edit(), &with);
+    }
+    let found = match action {
+        Action::Typed => query.select_current(ui.edit()),
+        _ => query.select_next(ui.edit(), action != Action::Previous),
+    };
+    show_result(if found { "" } else { "Nenhum resultado" });
+}
+
+/// F3 e Shift+F3: repete a última busca, mesmo com a barra fechada.
+pub unsafe fn repeat(ui: Ui, down: bool) {
+    if BAR.get().is_null() || GetWindowTextLengthW(control(WHAT)) == 0 {
+        open(ui, false);
+        return;
+    }
+    run(ui, if down { Action::Next } else { Action::Previous });
+}
+
+unsafe fn toggle(ui: Ui, flag: u32) {
+    FLAGS.set(FLAGS.get() ^ flag);
+    InvalidateRect(BAR.get(), null(), 1);
+    RedrawWindow(BAR.get(), null(), null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN);
+    run(ui, Action::Typed);
+}
+
+// ---------- Teclado ----------
+
+unsafe fn inside(hwnd: HWND) -> bool {
+    MODE.get() != Mode::Hidden && IsChild(BAR.get(), hwnd) != 0
+}
+
+/// Teclas próprias da barra; vem antes dos atalhos do app.
+pub unsafe fn key(ui: Ui, msg: &MSG) -> bool {
+    if msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN {
         return false;
     }
-    let search = search();
-    let flags = (*search).dialog.Flags;
-    let what = (*search).what;
-    let with = until_nul(&(*search).with);
-    let query = Query { what: &what, flags: flags & (FR_MATCHCASE | FR_WHOLEWORD) };
-    if flags & FR_DIALOGTERM != 0 {
-        DIALOG.set(null_mut());
-    } else if flags & FR_REPLACEALL != 0 {
-        if query.replace_all(ui.edit(), &with) == 0 {
-            not_found(ui, &what);
+    let key = msg.wParam as u16;
+    let in_bar = inside(msg.hwnd);
+    if key == VK_ESCAPE && MODE.get() != Mode::Hidden && (in_bar || msg.hwnd == ui.edit()) {
+        close(ui);
+        return true;
+    }
+    if !in_bar {
+        return false;
+    }
+    let down = |key: u16| unsafe { GetKeyState(key as i32) < 0 };
+    let field = GetDlgCtrlID(msg.hwnd) as u16;
+    if msg.message == WM_SYSKEYDOWN {
+        match key as u8 {
+            b'C' => toggle(ui, FR_MATCHCASE),
+            b'W' => toggle(ui, FR_WHOLEWORD),
+            _ => return false,
         }
-    } else if flags & (FR_REPLACE | FR_FINDNEXT) != 0 {
-        if flags & FR_REPLACE != 0 {
-            query.replace_selection(ui.edit(), &with);
+        return true;
+    }
+    match (key, field) {
+        (VK_RETURN, WHAT) => run(ui, if down(VK_SHIFT) { Action::Previous } else { Action::Next }),
+        (VK_RETURN, WITH) => run(ui, if down(VK_CONTROL) { Action::ReplaceAll } else { Action::Replace }),
+        (VK_RETURN, _) => {
+            send(msg.hwnd, BM_CLICK, 0, 0);
         }
-        // O diálogo de substituir não tem direção: sempre busca para baixo.
-        let down = REPLACING.get() || flags & FR_DOWN != 0;
-        if !query.select_next(ui.edit(), down) && flags & FR_REPLACE == 0 {
-            not_found(ui, &what);
+        (VK_A, _) if down(VK_CONTROL) && !down(VK_MENU) => {
+            if field == WHAT || field == WITH {
+                send(msg.hwnd, EM_SETSEL, 0, -1);
+            }
         }
+        // Hora/Data iria parar no editor.
+        (VK_F5, _) => {}
+        _ => return false,
     }
     true
 }
 
-/// F3 e Shift+F3: repete a última busca.
-pub unsafe fn repeat(ui: Ui, down: bool) {
-    let search = search();
-    let what = (*search).what;
-    if what[0] == 0 {
-        open(ui, false);
-        return;
-    }
-    let flags = (*search).dialog.Flags & (FR_MATCHCASE | FR_WHOLEWORD);
-    if !(Query { what: &what, flags }).select_next(ui.edit(), down) {
-        not_found(ui, &what);
-    }
+/// Tab entre os controles; vem depois dos atalhos, que incluem Ctrl+Tab.
+pub unsafe fn navigate(msg: &MSG) -> bool {
+    inside(msg.hwnd) && IsDialogMessageW(BAR.get(), msg) != 0
 }
 
-unsafe fn not_found(ui: Ui, what: &[u16]) {
-    let owner = if DIALOG.get().is_null() { ui.main } else { DIALOG.get() };
-    let text = String::from_utf16_lossy(&until_nul(what));
-    message(owner, &format!("Não foi possível encontrar \"{text}\"."), MB_ICONINFORMATION);
-}
+// ---------- Janela da barra ----------
 
-// ---------- Ir para linha ----------
-
-const LINE_FIELD: i32 = 100;
-
-thread_local! {
-    /// Linha atual e total de linhas, para o diálogo.
-    static LINES: RefCell<(usize, usize)> = const { RefCell::new((1, 1)) };
-}
-
-pub unsafe fn go_to_line(ui: Ui, current: usize) {
-    let starts = editor::line_starts(ui.edit());
-    LINES.set((current, starts.len()));
-    let template = go_to_template();
-    let line = DialogBoxIndirectParamW(null_mut(), template.as_ptr().cast(), ui.main, Some(go_to_proc), 0);
-    if line > 0 {
-        let start = starts[line as usize - 1];
-        editor::select(ui.edit(), CHARRANGE { cpMin: start, cpMax: start });
-    }
-}
-
-unsafe extern "system" fn go_to_proc(dialog: HWND, msg: u32, wparam: WPARAM, _: LPARAM) -> isize {
-    let (current, total) = LINES.with_borrow(|lines| *lines);
-    match (msg, wparam as u16 as i32) {
-        (WM_INITDIALOG, _) => {
-            SetDlgItemInt(dialog, LINE_FIELD, current as u32, 0);
-            return 1;
-        }
-        (WM_COMMAND, IDOK) => {
-            let line = GetDlgItemInt(dialog, LINE_FIELD, null_mut(), 0) as usize;
-            if (1..=total).contains(&line) {
-                EndDialog(dialog, line as isize);
-            } else {
-                message(dialog, &format!("Digite um número de 1 a {total}."), MB_ICONINFORMATION);
-                let field = GetDlgItem(dialog, LINE_FIELD);
-                SetFocus(field);
-                send(field, EM_SETSEL, 0, -1);
+unsafe extern "system" fn wndproc(bar: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let Some(ui) = super::UI.get() else {
+        return DefWindowProcW(bar, msg, wparam, lparam);
+    };
+    match msg {
+        WM_COMMAND => {
+            match (wparam as u16, (wparam >> 16) as u32) {
+                (WHAT, EN_CHANGE) if MODE.get() != Mode::Hidden && GetFocus() == control(WHAT) => run(ui, Action::Typed),
+                (PREVIOUS, BN_CLICKED) => run(ui, Action::Previous),
+                (NEXT, BN_CLICKED) => run(ui, Action::Next),
+                (MATCH_CASE, BN_CLICKED) => toggle(ui, FR_MATCHCASE),
+                (WHOLE_WORD, BN_CLICKED) => toggle(ui, FR_WHOLEWORD),
+                (REPLACE, BN_CLICKED) => run(ui, Action::Replace),
+                (REPLACE_ALL, BN_CLICKED) => run(ui, Action::ReplaceAll),
+                (CLOSE, BN_CLICKED) => close(ui),
+                _ => {}
             }
+            0
         }
-        (WM_COMMAND, IDCANCEL) => {
-            EndDialog(dialog, 0);
+        WM_LBUTTONDOWN => {
+            SetFocus(control(WHAT));
+            0
         }
-        _ => return 0,
+        WM_ERASEBKGND => 1,
+        WM_PAINT => {
+            paint(ui, bar);
+            0
+        }
+        WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => {
+            let colors = theme::colors();
+            let edit = msg == WM_CTLCOLOREDIT;
+            let background = if edit { colors.background } else { colors.bar };
+            let dc = wparam as HDC;
+            SetTextColor(dc, if edit { colors.text } else { colors.bar_text });
+            SetBkColor(dc, background);
+            SetDCBrushColor(dc, background);
+            GetStockObject(DC_BRUSH) as LRESULT
+        }
+        WM_DRAWITEM => {
+            draw_button(&*(lparam as *const DRAWITEMSTRUCT));
+            1
+        }
+        _ => DefWindowProcW(bar, msg, wparam, lparam),
     }
-    1
 }
 
-/// DLGTEMPLATE montado na memória, o que dispensa um arquivo de recursos.
-fn go_to_template() -> Vec<u32> {
-    const BUTTON: u16 = 0x80;
-    const EDIT: u16 = 0x81;
-    const LABEL: u16 = 0x82;
-    let child = WS_CHILD | WS_VISIBLE;
-    let items = [
-        (LABEL, -1, "Número da linha:", child, [7, 7, 146, 9]),
-        (EDIT, LINE_FIELD, "", child | WS_TABSTOP | WS_BORDER | (ES_NUMBER | ES_AUTOHSCROLL) as u32, [7, 18, 146, 13]),
-        (BUTTON, IDOK, "Ir para", child | WS_TABSTOP | BS_DEFPUSHBUTTON as u32, [49, 39, 50, 14]),
-        (BUTTON, IDCANCEL, "Cancelar", child | WS_TABSTOP, [103, 39, 50, 14]),
-    ];
-    let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | (DS_MODALFRAME | DS_SETFONT) as u32;
-
-    let mut out: Vec<u16> = Vec::new();
-    let dword = |out: &mut Vec<u16>, value: u32| out.extend([value as u16, (value >> 16) as u16]);
-    let text = |out: &mut Vec<u16>, value: &str| out.extend(value.encode_utf16().chain([0]));
-    dword(&mut out, style);
-    dword(&mut out, 0);
-    out.extend([items.len() as u16, 20, 20, 160, 60, 0, 0]); // itens, x, y, largura, altura, menu, classe
-    text(&mut out, "Ir para linha");
-    out.push(9);
-    text(&mut out, "Segoe UI");
-    for (class, id, label, style, rect) in items {
-        out.resize(out.len().next_multiple_of(2), 0);
-        dword(&mut out, style);
-        dword(&mut out, 0);
-        out.extend(rect);
-        out.extend([id as u16, 0xFFFF, class]);
-        text(&mut out, label);
-        out.push(0);
+unsafe fn paint(ui: Ui, bar: HWND) {
+    let colors = theme::colors();
+    let mut paint: PAINTSTRUCT = zeroed();
+    let dc = BeginPaint(bar, &mut paint);
+    let mut client: RECT = zeroed();
+    GetClientRect(bar, &mut client);
+    theme::fill(dc, &client, colors.bar);
+    theme::fill(dc, &RECT { top: client.bottom - 1, ..client }, colors.line);
+    for id in [WHAT, WITH] {
+        let mut field: RECT = zeroed();
+        GetWindowRect(control(id), &mut field);
+        MapWindowPoints(null_mut(), bar, (&raw mut field).cast(), 2);
+        InflateRect(&mut field, scale(ui, 6), scale(ui, 4));
+        theme::fill(dc, &field, colors.line);
+        InflateRect(&mut field, -1, -1);
+        theme::fill(dc, &field, colors.background);
     }
-    out.resize(out.len().next_multiple_of(2), 0);
-    out.chunks(2).map(|pair| pair[0] as u32 | (pair[1] as u32) << 16).collect()
+    EndPaint(bar, &paint);
+}
+
+unsafe fn draw_button(item: &DRAWITEMSTRUCT) {
+    let colors = theme::colors();
+    let on = match item.CtlID as u16 {
+        MATCH_CASE => FLAGS.get() & FR_MATCHCASE != 0,
+        WHOLE_WORD => FLAGS.get() & FR_WHOLEWORD != 0,
+        _ => false,
+    };
+    let has = |state: u32| item.itemState & state != 0;
+    let mut rect = item.rcItem;
+    // Ligado ou pressionado: cores invertidas, visíveis em qualquer tema.
+    let inverted = on || has(ODS_SELECTED);
+    let (background, text) = if inverted { (colors.bar_text, colors.bar) } else { (colors.bar, colors.bar_text) };
+    theme::fill(item.hDC, &rect, if has(ODS_FOCUS) { colors.bar_text } else { colors.line });
+    InflateRect(&mut rect, -1, -1);
+    theme::fill(item.hDC, &rect, background);
+    let mut label = [0u16; 32];
+    GetWindowTextW(item.hwndItem, label.as_mut_ptr(), 32);
+    SetBkMode(item.hDC, TRANSPARENT as i32);
+    SetTextColor(item.hDC, text);
+    DrawTextW(item.hDC, label.as_ptr(), -1, &mut rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 }

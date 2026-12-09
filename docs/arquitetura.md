@@ -9,7 +9,7 @@ main.rs → win::run
             ├─ session ── store (SQLite)
             ├─ tabs ───── editor (um RichEdit por aba) ── richedit
             │    └─────── document (arquivos)
-            └─ find, print, theme
+            └─ find, goto, drop, print, theme
 ```
 
 `document` e `store` não dependem do Windows, para servirem a outras plataformas. Mantenha assim.
@@ -27,6 +27,18 @@ O estado da interface fica em `thread_local!`, perto de quem o usa. `Ui` é uma 
 **Edição**
 1. `EN_CHANGE` chama `tabs::touch`, que marca a aba como `dirty` e agenda a gravação.
 2. Em 2 s (15 s em textos acima de 2 milhões de caracteres), `session::persist` grava as abas alteradas. O prazo conta da primeira mudança, então digitar sem parar não adia a gravação.
+
+**Arquivo alterado por outro programa** (`tabs::check_disk`)
+- Só a aba ativa é verificada: a cada 2 s, ao voltar para o app e ao trocar de aba. Caminhos de rede ficam de fora.
+- **Sem alterações locais:** recarrega sozinho, até 2 MB. Um Ctrl+Z traz o texto anterior.
+- **Com alterações locais, ou arquivo maior:** só avisa na barra de status. O usuário decide, em Arquivo > Recarregar do disco ou ao salvar.
+- **Arquivo excluído:** depois de duas verificações, a aba é marcada como modificada e vira rascunho no banco, porque passa a ser a única cópia.
+
+**Fechar e reabrir aba** (`tabs::close`, `tabs::reopen_closed`)
+- As 10 últimas abas fechadas ficam na memória do processo, inclusive o texto que o usuário escolheu não salvar. Somem ao fechar a janela.
+
+**Teclado** (loop em `win::run`)
+- A ordem importa: teclas da barra de busca, zoom com a roda, atalhos do app e, por fim, Tab entre os controles da barra.
 
 **Salvar** (`win::save`)
 1. Compara o `Stamp` (data e tamanho) com o do disco; se mudou, pergunta antes de sobrescrever.

@@ -1,7 +1,9 @@
 //! Interface nativa do Windows. O RichEdit usa '\r' entre linhas; o resto do app usa '\n'.
 
+mod drop;
 mod editor;
 mod find;
+mod goto;
 mod print;
 mod session;
 mod tabs;
@@ -26,10 +28,12 @@ use windows_sys::Win32::UI::Controls::*;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow, SystemParametersInfoForDpi};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
+use tabs::Disk;
 use theme::Theme;
 
 const APP_NAME: &str = "Better Notepad";
 const STATUS_TIMER: usize = 1;
+const DISK_TIMER: usize = 3; // 2 é session::AUTOSAVE_TIMER
 
 const NEW: u16 = 100;
 const NEW_WINDOW: u16 = 101;
@@ -42,6 +46,10 @@ const PRINT: u16 = 107;
 const CLOSE_TAB: u16 = 108;
 const NEXT_TAB: u16 = 109;
 const PREVIOUS_TAB: u16 = 110;
+const REOPEN_TAB: u16 = 111;
+const RELOAD: u16 = 112;
+const CLEAR_RECENT: u16 = 113;
+const RECENT: u16 = 120; // + índice em session::recent()
 const UNDO: u16 = 200;
 const REDO: u16 = 201;
 const CUT: u16 = 202;
@@ -68,6 +76,7 @@ const THEME: u16 = 410; // + índice em Theme::ALL
 struct Ui {
     main: HWND,
     edit_menu: HMENU,
+    recent_menu: HMENU,
 }
 
 impl Ui {
@@ -115,20 +124,20 @@ pub fn run() {
             ..zeroed()
         };
         RegisterClassExW(&class);
-        let (menu, edit_menu) = create_menu();
+        let (menu, edit_menu, recent_menu) = create_menu();
         let (x, y, width, height) = match saved_rect {
             Some((r, _)) => (r.left, r.top, r.right - r.left, r.bottom - r.top),
             None => (CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT),
         };
         let main = CreateWindowExW(
-            0, class.lpszClassName, w!("Better Notepad"), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+            WS_EX_ACCEPTFILES, class.lpszClassName, w!("Better Notepad"), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             x, y, width, height, null_mut(), menu, instance, null(),
         );
         if main.is_null() {
             message(main, "Não foi possível criar a janela.", MB_ICONERROR);
             return;
         }
-        let ui = Ui { main, edit_menu };
+        let ui = Ui { main, edit_menu, recent_menu };
         UI.set(Some(ui));
         if saved_rect.is_none() {
             let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
@@ -151,6 +160,7 @@ pub fn run() {
         ShowWindow(main, if maximized { SW_SHOWMAXIMIZED } else { SW_SHOWDEFAULT });
         UpdateWindow(main);
         SetFocus(ui.edit());
+        SetTimer(main, DISK_TIMER, 2000, None);
         if let Err(e) = database {
             let text = format!("Não foi possível abrir o banco de dados. Nesta janela, abas e rascunhos não serão lembrados.\n\n{e}");
             message(main, &text, MB_ICONWARNING);
@@ -163,6 +173,7 @@ pub fn run() {
             key(FCONTROL, b'O' as u16, OPEN),
             key(FCONTROL, b'T' as u16, NEW),
             key(FCONTROL, b'W' as u16, CLOSE_TAB),
+            key(FCONTROL | FSHIFT, b'T' as u16, REOPEN_TAB),
             key(FCONTROL, VK_TAB, NEXT_TAB),
             key(FCONTROL | FSHIFT, VK_TAB, PREVIOUS_TAB),
             key(FCONTROL, b'S' as u16, SAVE),
@@ -186,10 +197,11 @@ pub fn run() {
         let table = CreateAcceleratorTableW(accels.as_ptr(), accels.len() as i32);
         let mut msg: MSG = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-            if find::dialog_message(&msg) || wheel_zoom(ui, &msg) {
-                continue;
-            }
-            if TranslateAcceleratorW(main, table, &msg) == 0 {
+            let handled = find::key(ui, &msg)
+                || wheel_zoom(ui, &msg)
+                || TranslateAcceleratorW(main, table, &msg) != 0
+                || find::navigate(&msg);
+            if !handled {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -201,16 +213,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     let Some(ui) = UI.get() else {
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     };
-    if find::handle(ui, msg) {
-        return 0;
-    }
     if let Some(result) = theme::draw_menu(hwnd, msg, wparam, lparam) {
         return result;
     }
     match msg {
         WM_SIZE => layout(ui),
         WM_PAINT => paint(ui),
-        WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MBUTTONUP | WM_MOUSEWHEEL => tabs::mouse(ui, msg, wparam, lparam),
+        WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MBUTTONUP | WM_MOUSEWHEEL => tabs::mouse(ui, msg, wparam, lparam),
         WM_ERASEBKGND => return 1,
         WM_SETTINGCHANGE if theme::is_theme_change(lparam) => theme::apply(ui),
         WM_SYSCOLORCHANGE => theme::apply(ui),
@@ -236,6 +245,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_TIMER if wparam == session::AUTOSAVE_TIMER => {
             session::persist(ui);
         }
+        WM_TIMER if wparam == DISK_TIMER => tabs::check_disk(ui, true),
+        // Voltando de outro programa, que pode ter mexido no arquivo.
+        WM_ACTIVATEAPP if wparam != 0 => tabs::check_disk(ui, false),
+        WM_DROPFILES => drop::dropped_on_window(hwnd, wparam),
         WM_COPYDATA => return session::receive(ui, lparam) as LRESULT,
         session::WM_OPEN_PATH => {
             let path = Box::from_raw(lparam as *mut PathBuf);
@@ -291,6 +304,10 @@ unsafe fn command(ui: Ui, id: u16) {
     match id {
         NEW => tabs::open_blank(ui),
         CLOSE_TAB => tabs::close_active(ui),
+        REOPEN_TAB => tabs::reopen_closed(ui),
+        RELOAD => reload(ui),
+        CLEAR_RECENT => session::clear_recent(),
+        RECENT..UNDO => open_recent(ui, (id - RECENT) as usize),
         NEXT_TAB => tabs::cycle(ui, true),
         PREVIOUS_TAB => tabs::cycle(ui, false),
         NEW_WINDOW => {
@@ -345,7 +362,7 @@ unsafe fn command(ui: Ui, id: u16) {
         FIND_NEXT => find::repeat(ui, true),
         FIND_PREVIOUS => find::repeat(ui, false),
         REPLACE => find::open(ui, true),
-        GO_TO => find::go_to_line(ui, editor::caret_position(ui.edit(), WRAPPED.get()).0),
+        GO_TO => goto::go_to_line(ui, editor::caret_position(ui.edit(), WRAPPED.get()).0),
         CHOOSE_FONT => choose_font(ui),
         ZOOM_IN => set_zoom(ui, ZOOM.get() + 10),
         ZOOM_OUT => set_zoom(ui, ZOOM.get() - 10),
@@ -383,6 +400,29 @@ unsafe fn command(ui: Ui, id: u16) {
 
 // ---------- Arquivo ----------
 
+unsafe fn open_recent(ui: Ui, index: usize) {
+    let Some(path) = session::recent().into_iter().nth(index) else {
+        return;
+    };
+    if PathBuf::from(&path).exists() {
+        tabs::open_path(ui, path.as_ref());
+    } else {
+        session::remove_recent(&path);
+        message(ui.main, &format!("{path} não existe mais e saiu da lista de recentes."), MB_ICONINFORMATION);
+    }
+}
+
+unsafe fn reload(ui: Ui) {
+    let question = "Descartar as alterações desta aba e recarregar o arquivo do disco?";
+    let modified = send(ui.edit(), EM_GETMODIFY, 0, 0) != 0;
+    if modified && message(ui.main, question, MB_ICONWARNING | MB_OKCANCEL) != IDOK {
+        return;
+    }
+    if let Err(e) = tabs::reload(ui) {
+        message(ui.main, &format!("Não foi possível recarregar o arquivo.\n\n{e}"), MB_ICONERROR);
+    }
+}
+
 /// Devolve `true` só se o arquivo foi gravado.
 unsafe fn save(ui: Ui, ask_path: bool) -> bool {
     let (current, stamp) = tabs::with(|tab| (tab.path.clone(), tab.stamp));
@@ -419,11 +459,14 @@ unsafe fn save(ui: Ui, ask_path: bool) -> bool {
     }
     format.mixed_eol = false;
     let stamp = document::stamp(&path);
+    let saved_path = path.clone();
     tabs::with(|tab| {
         tab.format = format;
         tab.path = Some(path);
         tab.stamp = stamp;
+        tab.disk = Disk::Same;
     });
+    session::add_recent(&saved_path);
     send(ui.edit(), EM_SETMODIFY, 0, 0);
     tabs::touch(ui);
     update_status(ui);
@@ -447,7 +490,8 @@ unsafe fn confirm_discard(ui: Ui) -> bool {
 unsafe fn file_dialog(ui: Ui, saving: bool) -> Option<PathBuf> {
     let mut buffer = vec![0u16; 32768];
     if saving {
-        if let Some(path) = tabs::with(|tab| tab.path.clone()) {
+        let name = tabs::with(|tab| tab.path.clone().or_else(|| tab.suggested_file_name().map(Into::into)));
+        if let Some(path) = name {
             for (slot, unit) in buffer.iter_mut().zip(path.as_os_str().encode_wide().take(32767)) {
                 *slot = unit;
             }
@@ -492,7 +536,8 @@ unsafe fn status_rect(ui: Ui) -> RECT {
 
 unsafe fn layout(ui: Ui) {
     let status = status_rect(ui);
-    let top = tabs::strip_height(ui);
+    find::place(ui, tabs::strip_height(ui), status.right);
+    let top = tabs::strip_height(ui) + find::height(ui);
     MoveWindow(ui.edit(), 0, top, status.right, (status.top - top).max(0), 1);
     let margin = scale(ui, 6) as isize;
     send(ui.edit(), EM_SETMARGINS, (EC_LEFTMARGIN | EC_RIGHTMARGIN) as usize, margin | margin << 16);
@@ -548,6 +593,15 @@ unsafe fn update_status(ui: Ui) {
     InvalidateRect(ui.main, &status_rect(ui), 0);
 }
 
+/// Fonte das barras. Quem chama apaga com DeleteObject.
+unsafe fn status_font(ui: Ui) -> HFONT {
+    let mut metrics: NONCLIENTMETRICSW = zeroed();
+    metrics.cbSize = size_of::<NONCLIENTMETRICSW>() as u32;
+    let dpi = GetDpiForWindow(ui.main);
+    SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, metrics.cbSize, (&raw mut metrics).cast(), 0, dpi);
+    CreateFontIndirectW(&metrics.lfStatusFont)
+}
+
 /// Desenha a barra de abas e a de status.
 unsafe fn paint(ui: Ui) {
     let (line, column) = editor::caret_position(ui.edit(), WRAPPED.get());
@@ -557,21 +611,21 @@ unsafe fn paint(ui: Ui) {
     } else {
         format.eol.label().to_owned()
     };
+    let disk = match tabs::with(|tab| tab.disk) {
+        Disk::Same | Disk::Vanished => "",
+        Disk::Changed => "   •   Alterado por outro programa",
+        Disk::Deleted => "   •   Arquivo excluído do disco",
+    };
     let bar = status_rect(ui);
     // Cada parte vai até a próxima; a primeira ocupa o que sobrar.
     let parts = [
-        (0, format!("Ln {line}, Col {column}")),
+        (0, format!("Ln {line}, Col {column}{disk}")),
         (bar.right - scale(ui, 440), format!("{}%", ZOOM.get())),
         (bar.right - scale(ui, 380), eol),
         (bar.right - scale(ui, 130), format.encoding.label().to_owned()),
     ];
 
-    let mut metrics: NONCLIENTMETRICSW = zeroed();
-    metrics.cbSize = size_of::<NONCLIENTMETRICSW>() as u32;
-    let dpi = GetDpiForWindow(ui.main);
-    SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, metrics.cbSize, (&raw mut metrics).cast(), 0, dpi);
-    let font = CreateFontIndirectW(&metrics.lfStatusFont);
-
+    let font = status_font(ui);
     let mut paint: PAINTSTRUCT = zeroed();
     let dc = BeginPaint(ui.main, &mut paint);
     let old = SelectObject(dc, font);
@@ -599,8 +653,8 @@ unsafe fn paint(ui: Ui) {
     DeleteObject(font);
 }
 
-/// Devolve a barra de menus e o menu Editar, que também serve de menu de contexto.
-unsafe fn create_menu() -> (HMENU, HMENU) {
+/// Devolve a barra de menus, o menu Editar (que também serve de menu de contexto) e o de recentes.
+unsafe fn create_menu() -> (HMENU, HMENU, HMENU) {
     let item = |menu: HMENU, id: u16, label: &str| {
         AppendMenuW(menu, MF_STRING, id as usize, wide(label).as_ptr());
     };
@@ -618,6 +672,8 @@ unsafe fn create_menu() -> (HMENU, HMENU) {
     item(file, NEW, "&Nova aba\tCtrl+N");
     item(file, NEW_WINDOW, "Nova &janela\tCtrl+Shift+N");
     item(file, OPEN, "&Abrir...\tCtrl+O");
+    let recent = popup(file, "Abrir r&ecente");
+    item(file, RELOAD, "Recarregar do &disco");
     item(file, SAVE, "&Salvar\tCtrl+S");
     item(file, SAVE_AS, "Salvar &como...\tCtrl+Shift+S");
     separator(file);
@@ -625,6 +681,7 @@ unsafe fn create_menu() -> (HMENU, HMENU) {
     item(file, PRINT, "&Imprimir...\tCtrl+P");
     separator(file);
     item(file, CLOSE_TAB, "&Fechar aba\tCtrl+W");
+    item(file, REOPEN_TAB, "Rea&brir aba fechada\tCtrl+Shift+T");
     item(file, EXIT, "Sai&r");
 
     let edit = popup(bar, "&Editar");
@@ -667,10 +724,28 @@ unsafe fn create_menu() -> (HMENU, HMENU) {
     for (id, theme) in (THEME..).zip(Theme::ALL) {
         item(themes, id, theme.label());
     }
-    (bar, edit)
+    (bar, edit, recent)
+}
+
+unsafe fn fill_recent_menu(menu: HMENU) {
+    while DeleteMenu(menu, 0, MF_BYPOSITION) != 0 {}
+    let recent = session::recent();
+    for (id, path) in (RECENT..).zip(&recent) {
+        AppendMenuW(menu, MF_STRING, id as usize, wide(&path.replace('&', "&&")).as_ptr());
+    }
+    if recent.is_empty() {
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, w!("Nenhum arquivo"));
+    } else {
+        AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        AppendMenuW(menu, MF_STRING, CLEAR_RECENT as usize, w!("&Limpar lista"));
+    }
 }
 
 unsafe fn update_menu(ui: Ui, menu: HMENU) {
+    if menu == ui.recent_menu {
+        fill_recent_menu(menu);
+        return;
+    }
     let enable = |id: u16, on: bool| {
         EnableMenuItem(menu, id as u32, MF_BYCOMMAND | if on { MF_ENABLED } else { MF_GRAYED });
     };
@@ -684,6 +759,8 @@ unsafe fn update_menu(ui: Ui, menu: HMENU) {
     enable(UNDO, send(ui.edit(), EM_CANUNDO, 0, 0) != 0);
     enable(REDO, send(ui.edit(), EM_CANREDO, 0, 0) != 0);
     enable(PASTE, send(ui.edit(), EM_CANPASTE, 0, 0) != 0);
+    enable(REOPEN_TAB, tabs::can_reopen());
+    enable(RELOAD, tabs::with(|tab| tab.path.is_some()));
     check(WRAP, WRAPPED.get());
     for (id, theme) in (THEME..).zip(Theme::ALL) {
         check(id, theme == theme::current());

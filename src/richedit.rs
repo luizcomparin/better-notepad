@@ -26,6 +26,8 @@ pub const EM_SETTEXTMODE: u32 = WM_USER + 89;
 pub const EM_GETTEXTEX: u32 = WM_USER + 94;
 pub const EM_GETTEXTLENGTHEX: u32 = WM_USER + 95;
 pub const EM_FINDTEXTEXW: u32 = WM_USER + 124;
+pub const EM_GETSCROLLPOS: u32 = WM_USER + 221;
+pub const EM_SETSCROLLPOS: u32 = WM_USER + 222;
 pub const EM_SETZOOM: u32 = WM_USER + 225;
 
 pub const EN_SELCHANGE: u32 = 0x0702;

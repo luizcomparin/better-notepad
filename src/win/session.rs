@@ -131,6 +131,38 @@ pub unsafe fn persist(ui: Ui) -> bool {
     saved
 }
 
+// ---------- Arquivos recentes ----------
+
+const MAX_RECENT: usize = 10;
+
+/// Do mais novo para o mais antigo. Lidos sempre do banco, que é comum a todas as janelas.
+pub fn recent() -> Vec<String> {
+    get("recent").map_or_else(Vec::new, |list| list.lines().map(Into::into).collect())
+}
+
+pub fn add_recent(path: &Path) {
+    // Um caminho que não é Unicode válido não voltaria igual.
+    if let Some(path) = path.to_str() {
+        set("recent", &with_recent(recent(), path).join("\n"));
+    }
+}
+
+fn with_recent(mut list: Vec<String>, path: &str) -> Vec<String> {
+    list.retain(|other| other.to_lowercase() != path.to_lowercase());
+    list.insert(0, path.to_owned());
+    list.truncate(MAX_RECENT);
+    list
+}
+
+pub fn remove_recent(path: &str) {
+    let list: Vec<String> = recent().into_iter().filter(|other| other != path).collect();
+    set("recent", &list.join("\n"));
+}
+
+pub fn clear_recent() {
+    set("recent", "");
+}
+
 // ---------- Configurações ----------
 
 fn get(key: &str) -> Option<String> {
@@ -247,6 +279,14 @@ pub fn absolute(arg: &OsStr) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_files_move_to_the_top_without_repeating() {
+        let list = with_recent(vec!["C:\\a.txt".into(), "C:\\b.txt".into()], "c:\\B.TXT");
+        assert_eq!(list, ["c:\\B.TXT", "C:\\a.txt"]);
+        let full = (0..MAX_RECENT).map(|n| n.to_string()).collect();
+        assert_eq!(with_recent(full, "novo").len(), MAX_RECENT);
+    }
 
     #[test]
     fn font_round_trips() {

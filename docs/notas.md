@@ -9,7 +9,9 @@
 | RichEdit, e não o controle EDIT | Desfazer em vários níveis e zoom, por cerca de 3 MB a mais de RAM |
 | `windows-sys`, e não `windows` | Bindings crus, sem camada extra. Falta o RichEdit, daí `richedit.rs` |
 | Barras de abas e de status desenhadas à mão | As do Windows não têm tema escuro |
-| Diálogos padrão do Windows (comdlg32) | Pouco código e já traduzidos. Ficam claros no tema escuro |
+| Diálogos padrão do Windows (comdlg32) para abrir, salvar, fonte e impressão | Pouco código e já traduzidos. Ficam claros no tema escuro |
+| Barra de busca própria, no lugar do diálogo da comdlg32 | Pedido do usuário: fica dentro da janela, segue o tema e busca enquanto se digita. Usa controles nativos (botões owner-draw), para o teclado funcionar |
+| Verificar o disco por timer, e não com notificações do sistema | Mais simples, e só consulta um arquivo por vez |
 | Sem Copilot, Markdown ou tabelas | O alvo é o Bloco de Notas clássico, com abas e sessão |
 | Gravar no próprio arquivo, sem arquivo temporário | Preserva permissões e links. O espaço é reservado antes, para disco cheio não destruir o conteúdo |
 
@@ -26,7 +28,9 @@
 - **Menu e barra de rolagem escuros** usam mensagens (`WM_UAHDRAWMENU`) e funções da uxtheme (ordinais 133, 135 e 136) não documentadas. Uma atualização do Windows pode quebrá-las.
 - **Janela criada já na posição salva.** Movê-la depois para um monitor com outra escala dispararia `WM_DPICHANGED`, e ela cresceria a cada abertura.
 - **Janela ocupada com um diálogo** recusa arquivos de outros processos (`session::receive`). Nesse caso o arquivo abre em outra janela.
-- **Ordem no loop de mensagens:** o diálogo de localizar vem antes dos atalhos. Do contrário, Ctrl+A na caixa de busca selecionaria o texto do editor.
+- **Ordem no loop de mensagens:** `find::key` vem antes dos atalhos. Do contrário, Ctrl+A no campo de busca selecionaria o texto do editor, e F5 inseriria a data nele.
+- **Arrastar arquivos:** o RichEdit registra um receptor OLE próprio. `drop.rs` o troca por um nosso, que trata arquivos e repassa o resto, para continuar sendo possível arrastar texto. O original vem da propriedade `OleDropTargetInterface`, que não é documentada; sem ela, só arquivos funcionam. Fora do editor vale o `WM_DROPFILES`.
+- **Disco de rede:** consultar um caminho fora do ar congela a thread por segundos. Não faça isso em timer.
 - **Impressão** usa um segundo RichEdit, invisível, para que zoom e cores do tema não cheguem ao papel.
 
 ## Banco
@@ -37,7 +41,7 @@
 
 ## Build
 
-- A comdlg32 é carregada sob demanda (`/DELAYLOAD`). O ganho na abertura não foi comprovado.
+- A comdlg32 e a shell32 são carregadas sob demanda (`/DELAYLOAD`). O ganho na abertura não foi comprovado.
 - `LoadImageW` recebe o número do ícone como ponteiro, com `without_provenance(1)`. Trocar por `ptr::dangling::<u16>()`, como o clippy sugere para `1 as *const u16`, daria 2 e quebraria o ícone.
 - Compilar exige o Build Tools da Microsoft, com o componente de C++ e o SDK do Windows.
 

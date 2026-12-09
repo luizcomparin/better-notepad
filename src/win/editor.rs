@@ -141,6 +141,30 @@ pub unsafe fn set_text(edit: HWND, text: &str) {
     send(edit, EM_SETEVENTMASK, 0, events);
 }
 
+/// Troca todo o texto mantendo cursor e rolagem. Um Ctrl+Z traz de volta o anterior;
+/// o histórico mais antigo é descartado, para recargas seguidas não acumularem memória.
+pub unsafe fn reload_text(edit: HWND, text: &str) {
+    let sel = selection(edit);
+    let mut scroll = POINT { x: 0, y: 0 };
+    send(edit, EM_GETSCROLLPOS, 0, &raw mut scroll as isize);
+    send(edit, WM_SETREDRAW, 0, 0);
+    send(edit, EM_EMPTYUNDOBUFFER, 0, 0);
+    let all = CHARRANGE { cpMin: 0, cpMax: length(edit) as i32 };
+    send(edit, EM_EXSETSEL, 0, &raw const all as isize);
+    let units: Vec<u16> = text.encode_utf16().map(|u| if u == LF { CR } else { u }).collect();
+    stream_in(edit, &units, SFF_SELECTION);
+    send(edit, EM_SETMODIFY, 0, 0);
+    send(edit, EM_EXSETSEL, 0, &raw const sel as isize);
+    send(edit, EM_SETSCROLLPOS, 0, &raw const scroll as isize);
+    send(edit, WM_SETREDRAW, 1, 0);
+    InvalidateRect(edit, null(), 1);
+}
+
+/// Começo do texto, suficiente para dar nome à aba.
+pub unsafe fn beginning(edit: HWND) -> String {
+    to_string(get_range(edit, CHARRANGE { cpMin: 0, cpMax: length(edit).min(300) as i32 }))
+}
+
 pub unsafe fn get_text(edit: HWND) -> String {
     to_string(get_units(edit))
 }
@@ -252,6 +276,16 @@ impl Query<'_> {
             let before = if sel.cpMin > 0 { self.find(edit, sel.cpMin, 0) } else { None };
             before.or_else(|| self.find(edit, length(edit) as i32, 0))
         };
+        if let Some(range) = found {
+            select(edit, range);
+        }
+        found.is_some()
+    }
+
+    /// Seleciona a ocorrência a partir do início da seleção, para a busca durante a digitação.
+    pub unsafe fn select_current(self, edit: HWND) -> bool {
+        let start = selection(edit).cpMin;
+        let found = self.find(edit, start, -1).or_else(|| self.find(edit, 0, -1));
         if let Some(range) = found {
             select(edit, range);
         }
@@ -418,6 +452,32 @@ mod tests {
             let what = units("{\0");
             assert_eq!(Query { what: &what, flags: 0 }.replace_all(edit, &units("{\\rtf1 ")), 2);
             assert_eq!(get_text(edit), "{\\rtf1 x} {\\rtf1 x}\n");
+        }
+    }
+
+    #[test]
+    fn typing_a_search_extends_the_current_match() {
+        unsafe {
+            let edit = editor("ab abc abcd");
+            for (what, expected) in [("a\0", 0), ("ab\0", 0), ("abc\0", 3), ("abcd\0", 7), ("ab\0", 7)] {
+                assert!(Query { what: &units(what), flags: 0 }.select_current(edit));
+                assert_eq!(selection(edit).cpMin, expected, "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn reload_can_be_undone() {
+        unsafe {
+            for (old, new) in [("antigo\n", "novo\ntexto\n"), ("antigo", ""), ("", "novo"), ("a\n\n", "{\\rtf1 a}\n\n\n")] {
+                let edit = editor(old);
+                reload_text(edit, new);
+                assert_eq!(get_text(edit), new);
+                assert_eq!(send(edit, EM_GETMODIFY, 0, 0), 0);
+                send(edit, EM_UNDO, 0, 0);
+                assert_eq!(get_text(edit), old);
+                assert_ne!(send(edit, EM_GETMODIFY, 0, 0), 0, "desfazer a recarga precisa contar como alteração");
+            }
         }
     }
 
