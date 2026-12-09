@@ -1,0 +1,60 @@
+# Arquitetura
+
+## Visão geral
+
+Cada janela é um processo, com uma única thread. Várias janelas compartilham o mesmo banco SQLite.
+
+```
+main.rs → win::run
+            ├─ session ── store (SQLite)
+            ├─ tabs ───── editor (um RichEdit por aba) ── richedit
+            │    └─────── document (arquivos)
+            └─ find, print, theme
+```
+
+`document` e `store` não dependem do Windows, para servirem a outras plataformas. Mantenha assim.
+
+O estado da interface fica em `thread_local!`, perto de quem o usa. `Ui` é uma cópia barata dos handles da janela, e `ui.edit()` devolve sempre o editor da aba ativa **naquele momento**.
+
+## Fluxos
+
+**Abertura** (`win::run`)
+1. Com um arquivo na linha de comando, `session::forward` tenta entregá-lo a uma janela existente (`WM_COPYDATA`). Se ela aceitar, o processo termina.
+2. `session::start` abre o banco, registra a janela e herda as abas de janelas mortas.
+3. A janela é criada na posição salva. Se já houver outra aberta, vai para a posição padrão.
+4. As abas salvas entram na lista sem editor. Só a ativa é carregada; as demais, quando forem abertas (`Tab::pending`).
+
+**Edição**
+1. `EN_CHANGE` chama `tabs::touch`, que marca a aba como `dirty` e agenda a gravação.
+2. Em 2 s (15 s em textos acima de 2 milhões de caracteres), `session::persist` grava as abas alteradas. O prazo conta da primeira mudança, então digitar sem parar não adia a gravação.
+
+**Salvar** (`win::save`)
+1. Compara o `Stamp` (data e tamanho) com o do disco; se mudou, pergunta antes de sobrescrever.
+2. Se o texto não couber em ANSI, oferece UTF-8.
+3. Grava no próprio arquivo e atualiza o banco em seguida.
+
+**Fechar a janela** (`win::close_window`)
+- **Última janela:** grava tudo no banco e fecha sem perguntar.
+- **Há outra aberta, ou o banco falhou:** pergunta sobre cada aba não salva e descarta a sessão desta janela.
+- **Desligamento do Windows:** sempre tenta gravar no banco, seja qual for a janela.
+
+## Sessão e várias janelas
+
+- Cada janela tem uma linha em `windows` e segura um mutex com esse número. Mutex inexistente significa janela morta, e a próxima que abrir herda as abas dela.
+- O mutex é criado dentro da transação que registra a janela. Assim, nenhum outro processo a vê como morta.
+- O ID de uma aba é `janela << 20` mais um contador, para não colidir entre processos.
+- `tabs.content` só tem valor quando há alterações não salvas. Se for `NULL`, o texto vem do arquivo.
+- `Store::save` apaga as abas da janela que não estão no `Arrangement` recebido.
+
+## Regras que não podem ser quebradas
+
+1. **Nunca perder texto do usuário.** Na dúvida, perguntar ou recusar.
+   - Arquivo binário é recusado.
+   - Texto que o RichEdit altera gera aviso ao abrir.
+   - Se a leitura das abas falhar, o banco é desligado naquela janela, porque gravar apagaria as que não foram lidas.
+2. **Não segurar um `borrow` ao chamar a API do Windows.** `SendMessage` e caixas de mensagem reentram no `wndproc`, e o `RefCell` entraria em pânico. Copie o que precisa, solte e só então chame. Vale também dentro de `tabs::with`.
+3. **Sempre existe ao menos uma aba** depois da abertura. `tabs::with` depende disso.
+4. **'\n' fora do editor, '\r' dentro.** `editor.rs` converte nas bordas. Posições são em unidades UTF-16.
+5. **Não guardar índice de aba através de uma caixa de mensagem.** Use o `id`, como em `tabs::activate`.
+6. **Texto entra no RichEdit por `stream_in`.** Outras mensagens podem interpretar RTF. A exceção é `editor::insert`, usado só para textos gerados pelo app.
+7. **Formatação vale para todas as abas.** Fonte, zoom, quebra e tema percorrem `tabs::edits()`, e `create_editor` aplica o mesmo às novas.

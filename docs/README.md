@@ -1,0 +1,94 @@
+# Documentação de desenvolvimento
+
+Ponto de partida para agentes que vão mexer no Better Notepad.
+
+**O código é a fonte da verdade.** Estes arquivos dizem onde procurar e por que as coisas são como são. Antes de corrigir ou criar algo, leia o código envolvido. Se ele contradisser a documentação, vale o código: corrija a documentação na mesma mudança.
+
+**Mudou o app, atualize a documentação.** Features novas, mudanças de funcionamento, substituições e remoções precisam aparecer aqui. Veja [o que atualizar](#atualizar-a-documentação-obrigatório).
+
+## Índice
+
+| Arquivo | Leia quando |
+|---|---|
+| [arquitetura.md](arquitetura.md) | For mexer em qualquer parte: módulos, fluxos principais e regras que não podem ser quebradas |
+| [notas.md](notas.md) | For tocar em RichEdit, Win32, banco, build ou testes: decisões e armadilhas já descobertas |
+| [backlog.md](backlog.md) | For escolher o que fazer, ou quiser saber se uma limitação já é conhecida |
+
+## O projeto
+
+Substituto do Bloco de Notas do Windows, o mais leve possível. A leveza é a prioridade: ela decide empates entre soluções.
+
+- **Stack:** Rust, Win32 nativo (`windows-sys`), RichEdit em modo texto puro, SQLite embutido (`rusqlite`).
+- **Plataforma:** Windows 11 x64. Linux e Mac são desejáveis no futuro.
+- **Idioma:** interface, comentários, commits e documentação em português; identificadores em inglês.
+- **Estado (dezembro de 2026):** v1 completa, com base, paridade com o Bloco de Notas clássico, abas e sessão. A próxima etapa são as modificações pedidas pelo usuário.
+
+| | Meta | Última medição |
+|---|---|---|
+| Abertura | menos de 50 ms | cerca de 100 ms; 280 ms na primeira vez |
+| RAM | menos de 20 MB | 24 MB, sendo uns 4 MB privados |
+| `.exe` | até 3 MB | 1,5 MB |
+
+O usuário achou a abertura rápida. A meta de 50 ms não foi atingida, e quase todo o tempo é do próprio Windows (ver [notas.md](notas.md#desempenho)).
+
+## Mapa do repositório
+
+| Caminho | Conteúdo |
+|---|---|
+| `src/document.rs` | Codificações, fim de linha, leitura e gravação de arquivos. Portátil |
+| `src/store.rs` | Banco SQLite. Portátil |
+| `src/richedit.rs` | Trecho de `richedit.h` declarado à mão |
+| `src/win.rs` | Janela, mensagens, comandos, menus, salvar, barra de status |
+| `src/win/editor.rs` | Operações sobre um RichEdit: texto, seleção, busca, formato |
+| `src/win/tabs.rs` | Lista de abas, abrir/trocar/fechar, barra de abas |
+| `src/win/session.rs` | Ligação com o banco, configurações, conversa entre janelas |
+| `src/win/find.rs` | Diálogos de localizar, substituir e ir para linha |
+| `src/win/print.rs` | Impressão e configuração de página |
+| `src/win/theme.rs` | Tema claro/escuro e menu escuro |
+| `build.rs`, `app.rc`, `app.manifest`, `icon.ico` | Ícone, manifesto e opções do linker |
+| `.cargo/config.toml` | CRT estático, para o `.exe` rodar sem instalar nada |
+
+## Onde mexer
+
+| Para | Comece por |
+|---|---|
+| Criar um comando de menu ou atalho | `win.rs`: constante do ID, `command`, `create_menu` e a lista `accels` em `run`; `update_menu` se ele puder ficar marcado ou desabilitado |
+| Criar uma configuração lembrada | `session.rs`: `load_settings` e `save_settings` |
+| Guardar algo novo por aba | `Tab` e `snapshot` em `tabs.rs`; `SavedTab` e a tabela `tabs` em `store.rs` (o banco do usuário já existe: ver [notas.md](notas.md#banco)) |
+| Mudar cores | `theme.rs`: `DARK_COLORS` e `colors` |
+| Suportar outra codificação | `document.rs`: `Encoding`, sempre no fim de `ALL` (o banco guarda o índice) |
+
+## Comandos
+
+```
+cargo test
+cargo clippy --all-targets
+cargo build --release
+```
+
+O resultado fica em `target/release/better-notepad.exe`. É o executável que o usuário usa no dia a dia, então recompile em release ao concluir uma mudança. Se o `cargo` não for encontrado, ele está em `%USERPROFILE%\.cargo\bin`.
+
+Antes de abrir o app para testar, leia [Testar o app de verdade](notas.md#testar-o-app-de-verdade).
+
+## Atualizar a documentação (obrigatório)
+
+**Uma mudança no app só está concluída quando a documentação reflete o novo estado.** Isso vale para tudo que acrescente, altere, substitua ou remova algo no funcionamento, e deve ir no mesmo commit do código.
+
+| Mudança | Atualize |
+|---|---|
+| Feature nova | `arquitetura.md`, se criar fluxo, módulo ou regra; "Onde mexer", se abrir um novo ponto de extensão; `backlog.md`, tirando o item e incluindo o que faltou testar ou ficou limitado |
+| Mudança de funcionamento | Todo trecho que descreve o comportamento antigo |
+| Substituição de biblioteca, abordagem ou componente | "O projeto", neste arquivo, e as decisões em `notas.md`, com o motivo da troca |
+| Remoção | Apague as menções; não deixe descrito o que não existe mais |
+| Correção de bug | `notas.md`, se revelou uma armadilha; `backlog.md`, se resolveu uma limitação |
+| Arquivo criado, movido ou renomeado | Mapa do repositório |
+| Banco, build, comandos ou forma de testar | `notas.md` e "Comandos" |
+| Nova medição ou etapa concluída | Estado e metas, em "O projeto" |
+
+Antes de concluir:
+
+1. Procure em `docs/`, `README.md` e `CLAUDE.md` os nomes de funções, arquivos, atalhos e comportamentos que você mudou, e corrija cada menção.
+2. Se a mudança trouxe algo que o próximo agente precisa saber e ainda não está documentado, acrescente.
+3. Se nada precisou mudar (uma refatoração interna, por exemplo), diga isso ao usuário no resumo.
+
+Como escrever: registre o que o código não conta (motivos, armadilhas, limitações e planos), sem copiar código nem citar números de linha. Item concluído sai do backlog; o histórico fica no git.
