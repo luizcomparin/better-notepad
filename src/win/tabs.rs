@@ -16,7 +16,7 @@ use std::ptr::null_mut;
 use std::time::Instant;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
-use windows_sys::Win32::UI::Controls::{EM_GETMODIFY, EM_SETMODIFY};
+use windows_sys::Win32::UI::Controls::{EM_EMPTYUNDOBUFFER, EM_GETMODIFY, EM_SETMODIFY};
 use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, ReleaseCapture, SetCapture, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -35,6 +35,8 @@ pub struct Tab {
     /// Primeira linha do texto: é o nome das abas sem arquivo.
     title: String,
     pub disk: Disk,
+    /// Quanto texto as recargas já deixaram no histórico de desfazer, em unidades UTF-16.
+    reloaded: usize,
 }
 
 /// Situação do arquivo no disco em relação ao que a aba leu ou gravou.
@@ -85,6 +87,7 @@ impl Tab {
             dirty: true,
             title: String::new(),
             disk: Disk::Same,
+            reloaded: 0,
         }
     }
 
@@ -310,6 +313,8 @@ pub unsafe fn open_path(ui: Ui, path: &Path) {
 
 /// Acima disso, recarregar sozinho travaria a digitação.
 const MAX_AUTO_RELOAD: i64 = 2_000_000;
+/// 64 MB de histórico vindo só de recargas.
+const MAX_RELOAD_HISTORY: usize = 32 * 1024 * 1024;
 
 /// Só discos locais: consultar uma rede fora do ar congelaria a janela.
 fn is_local(path: &Path) -> bool {
@@ -373,7 +378,16 @@ pub unsafe fn reload(ui: Ui) -> io::Result<()> {
         tab.stamp = stamp;
         tab.disk = Disk::Same;
     });
-    editor::reload_text(EDIT.get(), &text);
+    let size = editor::reload_text(EDIT.get(), &text);
+    let total = with(|tab| {
+        tab.reloaded += size;
+        tab.reloaded
+    });
+    if total > MAX_RELOAD_HISTORY {
+        // Um arquivo grande regravado sem parar por outro programa encheria a memória.
+        send(EDIT.get(), EM_EMPTYUNDOBUFFER, 0, 0);
+        with(|tab| tab.reloaded = 0);
+    }
     touch(ui);
     Ok(())
 }

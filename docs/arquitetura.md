@@ -28,9 +28,14 @@ O estado da interface fica em `thread_local!`, perto de quem o usa. `Ui` é uma 
 1. `EN_CHANGE` chama `tabs::touch`, que marca a aba como `dirty` e agenda a gravação.
 2. Em 2 s (15 s em textos acima de 2 milhões de caracteres), `session::persist` grava as abas alteradas. O prazo conta da primeira mudança, então digitar sem parar não adia a gravação.
 
+**Desfazer**
+- O histórico é o do próprio RichEdit, com 10.000 passos por aba, e vale enquanto a aba estiver aberta (pedido do usuário). Salvar, recarregar do disco, mudar fonte ou tema não podem apagá-lo.
+- `editor::split_typing`, chamado no loop de mensagens, separa a digitação em palavras e pausas de 1 s.
+- Única exceção: quando as recargas do disco passam de 64 MB de histórico, ele é esvaziado.
+
 **Arquivo alterado por outro programa** (`tabs::check_disk`)
 - Só a aba ativa é verificada: a cada 2 s, ao voltar para o app e ao trocar de aba. Caminhos de rede ficam de fora.
-- **Sem alterações locais:** recarrega sozinho, até 2 MB. Um Ctrl+Z traz o texto anterior.
+- **Sem alterações locais:** recarrega sozinho, até 2 MB. A recarga entra no histórico de desfazer, como uma edição.
 - **Com alterações locais, ou arquivo maior:** só avisa na barra de status. O usuário decide, em Arquivo > Recarregar do disco ou ao salvar.
 - **Arquivo excluído:** depois de duas verificações, a aba é marcada como modificada e vira rascunho no banco, porque passa a ser a única cópia.
 

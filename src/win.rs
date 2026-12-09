@@ -203,6 +203,9 @@ pub fn run() {
                 || TranslateAcceleratorW(main, table, &msg) != 0
                 || find::navigate(&msg);
             if !handled {
+                if msg.hwnd == ui.edit() {
+                    editor::split_typing(msg.hwnd, &msg);
+                }
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }

@@ -22,6 +22,7 @@ pub const EM_GETTEXTRANGE: u32 = WM_USER + 75;
 pub const EM_SETUNDOLIMIT: u32 = WM_USER + 82;
 pub const EM_REDO: u32 = WM_USER + 84;
 pub const EM_CANREDO: u32 = WM_USER + 85;
+pub const EM_STOPGROUPTYPING: u32 = WM_USER + 88;
 pub const EM_SETTEXTMODE: u32 = WM_USER + 89;
 pub const EM_GETTEXTEX: u32 = WM_USER + 94;
 pub const EM_GETTEXTLENGTHEX: u32 = WM_USER + 95;

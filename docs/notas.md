@@ -19,6 +19,8 @@
 
 - **Altera alguns caracteres:** U+2028 vira `\u{b}`, U+2029 vira quebra de linha e BEL vira espaço. Por isso `tabs::read` compara o texto depois de carregar.
 - **Linhas visuais:** com quebra automática, `EM_EXLINEFROMCHAR` conta as linhas da tela. `caret_position` conta as do arquivo, lendo o texto até o cursor. É O(n), daí o timer de 30 ms da barra de status.
+- **Junta toda a digitação contínua num só passo de desfazer,** mesmo com pausas. `EM_STOPGROUPTYPING` é o que separa.
+- **Limite de desfazer custa memória:** são 16 bytes por passo, reservados na criação de cada editor. `i32::MAX` derruba o processo.
 - **"Substituir tudo"** monta o trecho inteiro e o insere de uma vez, para um só Ctrl+Z desfazer.
 - **Tabulação padrão** só muda pela interface COM `ITextDocument`, chamada pela vtable em `set_tab_stop`.
 - **Estruturas `packed(4)`:** é o alinhamento de `richedit.h`. Ao declarar outra, inclua a verificação de tamanho no fim de `richedit.rs`.

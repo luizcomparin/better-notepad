@@ -8,6 +8,8 @@ Pedido pelo usuário para registrar e fazer depois:
 
 - **Instalação de verdade.** Hoje o app roda de `target/release`, e um `cargo clean` apagaria o `.exe` em uso. Copiar para uma pasta fixa, com atalho no Menu Iniciar e a opção de abrir `.txt` com ele.
 
+- **Atalhos de edição do VS Code** (selecionar ocorrências iguais com Ctrl+D, mover linha etc.). Proposta em avaliação com o usuário: trocar o RichEdit pelo Scintilla, que já traz vários cursores. O RichEdit só aceita um cursor.
+
 ## A conferir
 
 Implementado, mas nunca testado no app real:
@@ -26,6 +28,7 @@ Implementado, mas nunca testado no app real:
 - No tema escuro, avisos e diálogos (abrir, fonte, imprimir, ir para linha) continuam claros.
 - Mudanças no disco só são notadas na aba ativa, e nunca em pastas de rede (nesse caso, o aviso vem ao salvar).
 - Uma aba inativa cujo arquivo foi excluído só vira rascunho quando for ativada.
+- O histórico de desfazer se perde ao fechar a aba ou o app; o texto volta, os passos não.
 - Abas fechadas só podem ser reabertas enquanto a janela estiver aberta.
 - "ANSI" é sempre Windows-1252, mesmo em Windows de outro idioma.
 - UTF-16 sem BOM costuma ser recusado como binário.

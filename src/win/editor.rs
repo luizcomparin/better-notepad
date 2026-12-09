@@ -2,14 +2,17 @@
 
 use super::{send, wide};
 use crate::richedit::*;
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
+use std::time::{Duration, Instant};
 use windows_sys::core::{w, GUID};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows_sys::Win32::UI::Controls::*;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_DELETE;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const CR: u16 = b'\r' as u16;
@@ -42,7 +45,8 @@ pub unsafe fn create(parent: HWND, style: u32) -> HWND {
         0, 0, 0, 0, parent, null_mut(), GetModuleHandleW(null()), null(),
     );
     send(edit, EM_SETTEXTMODE, (TM_PLAINTEXT | TM_MULTILEVELUNDO | TM_MULTICODEPAGE) as usize, 0);
-    send(edit, EM_SETUNDOLIMIT, 1000, 0);
+    // O RichEdit reserva 16 bytes por passo já na criação; um valor enorme o derruba.
+    send(edit, EM_SETUNDOLIMIT, 10_000, 0);
     send(edit, EM_EXLIMITTEXT, 0, 0x7FFF_FFFE);
     set_wrap(edit, false);
     edit
@@ -141,26 +145,66 @@ pub unsafe fn set_text(edit: HWND, text: &str) {
     send(edit, EM_SETEVENTMASK, 0, events);
 }
 
-/// Troca todo o texto mantendo cursor e rolagem. Um Ctrl+Z traz de volta o anterior;
-/// o histórico mais antigo é descartado, para recargas seguidas não acumularem memória.
-pub unsafe fn reload_text(edit: HWND, text: &str) {
-    let sel = selection(edit);
-    let mut scroll = POINT { x: 0, y: 0 };
-    send(edit, EM_GETSCROLLPOS, 0, &raw mut scroll as isize);
-    send(edit, WM_SETREDRAW, 0, 0);
-    send(edit, EM_EMPTYUNDOBUFFER, 0, 0);
-    let all = CHARRANGE { cpMin: 0, cpMax: length(edit) as i32 };
-    send(edit, EM_EXSETSEL, 0, &raw const all as isize);
-    let units: Vec<u16> = text.encode_utf16().map(|u| if u == LF { CR } else { u }).collect();
-    stream_in(edit, &units, SFF_SELECTION);
-    send(edit, EM_SETMODIFY, 0, 0);
-    send(edit, EM_EXSETSEL, 0, &raw const sel as isize);
-    send(edit, EM_SETSCROLLPOS, 0, &raw const scroll as isize);
-    send(edit, WM_SETREDRAW, 1, 0);
-    InvalidateRect(edit, null(), 1);
+/// Sozinho, o RichEdit junta toda a digitação contínua num só passo de desfazer. Separa em
+/// palavras e nas pausas. Chamar antes de entregar a tecla ao editor.
+pub unsafe fn split_typing(edit: HWND, msg: &MSG) {
+    thread_local! {
+        static LAST: Cell<(bool, Option<Instant>)> = const { Cell::new((false, None)) };
+    }
+    const PAUSE: Duration = Duration::from_secs(1);
+    let space = match msg.message {
+        WM_CHAR => char::from_u32(msg.wParam as u32).is_some_and(char::is_whitespace),
+        WM_KEYDOWN if msg.wParam as u16 == VK_DELETE => false,
+        _ => return,
+    };
+    let now = Instant::now();
+    let (after_space, last) = LAST.replace((space, Some(now)));
+    let paused = last.is_none_or(|last| now - last > PAUSE);
+    if paused || (after_space && !space) {
+        send(edit, EM_STOPGROUPTYPING, 0, 0);
+    }
 }
 
-/// Começo do texto, suficiente para dar nome à aba.
+/// Troca o texto mantendo cursor, rolagem e histórico de desfazer. Só o trecho diferente é
+/// substituído, para recargas seguidas (um log, por exemplo) ocuparem pouca memória.
+/// Devolve o tamanho do que ficou guardado no histórico.
+pub unsafe fn reload_text(edit: HWND, text: &str) -> usize {
+    let old = get_units(edit);
+    let new: Vec<u16> = text.encode_utf16().map(|u| if u == LF { CR } else { u }).collect();
+    let (start, end) = common_ends(&old, &new);
+    let (removed, inserted) = (&old[start..old.len() - end], &new[start..new.len() - end]);
+    if !removed.is_empty() || !inserted.is_empty() {
+        let sel = selection(edit);
+        let mut scroll = POINT { x: 0, y: 0 };
+        send(edit, EM_GETSCROLLPOS, 0, &raw mut scroll as isize);
+        send(edit, WM_SETREDRAW, 0, 0);
+        send(edit, EM_STOPGROUPTYPING, 0, 0);
+        let range = CHARRANGE { cpMin: start as i32, cpMax: (old.len() - end) as i32 };
+        send(edit, EM_EXSETSEL, 0, &raw const range as isize);
+        stream_in(edit, inserted, SFF_SELECTION);
+        send(edit, EM_EXSETSEL, 0, &raw const sel as isize);
+        send(edit, EM_SETSCROLLPOS, 0, &raw const scroll as isize);
+        send(edit, WM_SETREDRAW, 1, 0);
+        InvalidateRect(edit, null(), 1);
+    }
+    send(edit, EM_SETMODIFY, 0, 0);
+    removed.len() + inserted.len()
+}
+
+/// Quantas unidades iguais há no começo e no fim, sem partir um par substituto (emoji).
+fn common_ends(old: &[u16], new: &[u16]) -> (usize, usize) {
+    let mut start = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    if start > 0 && (0xD800..0xDC00).contains(&old[start - 1]) {
+        start -= 1;
+    }
+    let mut end = old[start..].iter().rev().zip(new[start..].iter().rev()).take_while(|(a, b)| a == b).count();
+    if end > 0 && (0xDC00..0xE000).contains(&old[old.len() - end]) {
+        end -= 1;
+    }
+    (start, end)
+}
+
+/// Começo do texto, suficiente/// Começo do texto, suficiente para dar nome à aba.
 pub unsafe fn beginning(edit: HWND) -> String {
     to_string(get_range(edit, CHARRANGE { cpMin: 0, cpMax: length(edit).min(300) as i32 }))
 }
@@ -462,6 +506,82 @@ mod tests {
             for (what, expected) in [("a\0", 0), ("ab\0", 0), ("abc\0", 3), ("abcd\0", 7), ("ab\0", 7)] {
                 assert!(Query { what: &units(what), flags: 0 }.select_current(edit));
                 assert_eq!(selection(edit).cpMin, expected, "{what}");
+            }
+        }
+    }
+
+    /// Digita como o loop de mensagens do app faria.
+    unsafe fn type_text(edit: HWND, text: &str) {
+        for unit in text.encode_utf16() {
+            let mut msg: MSG = zeroed();
+            (msg.message, msg.wParam) = (WM_CHAR, unit as usize);
+            split_typing(edit, &msg);
+            send(edit, WM_CHAR, unit as usize, 1);
+        }
+    }
+
+    unsafe fn undo_all(edit: HWND) -> Vec<String> {
+        let mut steps = Vec::new();
+        while send(edit, EM_CANUNDO, 0, 0) != 0 {
+            send(edit, EM_UNDO, 0, 0);
+            steps.push(get_text(edit));
+        }
+        steps
+    }
+
+    #[test]
+    fn typing_is_undone_word_by_word() {
+        unsafe {
+            let edit = editor("");
+            type_text(edit, "um dois  três 😀 fim");
+            assert_eq!(undo_all(edit), ["um dois  três 😀 ", "um dois  três ", "um dois  ", "um ", ""]);
+            while send(edit, EM_CANREDO, 0, 0) != 0 {
+                send(edit, EM_REDO, 0, 0);
+            }
+            assert_eq!(get_text(edit), "um dois  três 😀 fim");
+        }
+    }
+
+    #[test]
+    fn undo_history_is_long() {
+        unsafe {
+            let edit = editor("");
+            type_text(edit, &"a ".repeat(3000));
+            assert_eq!(undo_all(edit).len(), 3000);
+        }
+    }
+
+    /// Salvar e recarregar do disco não podem apagar o que veio antes.
+    #[test]
+    fn undo_goes_past_saving_and_reloading() {
+        unsafe {
+            let edit = editor("início ");
+            send(edit, EM_SETSEL, 100, 100);
+            type_text(edit, "um dois");
+            send(edit, EM_SETMODIFY, 0, 0); // salvar
+            send(edit, EM_UNDO, 0, 0);
+            assert_ne!(send(edit, EM_GETMODIFY, 0, 0), 0, "desfazer depois de salvar é uma alteração");
+            send(edit, EM_REDO, 0, 0);
+            reload_text(edit, "início um dois três");
+            reload_text(edit, "outra coisa");
+            let steps = ["início um dois três", "início um dois", "início um ", "início "];
+            assert_eq!(undo_all(edit), steps);
+        }
+    }
+
+    #[test]
+    fn reload_replaces_only_what_changed() {
+        unsafe {
+            let edit = editor("linha 1\nlinha 2\n");
+            assert_eq!(reload_text(edit, "linha 1\nlinha 2\nlinha 3\n"), 8);
+            assert_eq!(reload_text(edit, "linha 1\nlinha 2\nlinha 3\n"), 0);
+            // Emojis que só diferem numa das metades do par.
+            for (old, new) in [("a😀b", "a😁b"), ("😀", "🐀"), ("😀😀", "😀"), ("aa", "aaa")] {
+                let edit = editor(old);
+                reload_text(edit, new);
+                assert_eq!(get_text(edit), new);
+                send(edit, EM_UNDO, 0, 0);
+                assert_eq!(get_text(edit), old);
             }
         }
     }
