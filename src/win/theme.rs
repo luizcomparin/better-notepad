@@ -45,7 +45,7 @@ pub struct Colors {
     pub bar_text: COLORREF,
     pub line: COLORREF,
     highlight: COLORREF,
-    disabled: COLORREF,
+    pub disabled: COLORREF,
 }
 
 const DARK_COLORS: Colors = Colors {

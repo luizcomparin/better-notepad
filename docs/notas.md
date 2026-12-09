@@ -27,6 +27,7 @@
 
 - **Menu e barra de rolagem escuros** usam mensagens (`WM_UAHDRAWMENU`) e funções da uxtheme (ordinais 133, 135 e 136) não documentadas. Uma atualização do Windows pode quebrá-las.
 - **`WM_SIZE` chega antes de haver abas,** durante a abertura. O que roda em `layout` ou nesse tratamento precisa aceitar a lista vazia; um pânico ali fecha o app sem nenhuma mensagem.
+- **Não use `i32::MAX` em `InvalidateRect`.** O retângulo estoura ao ser convertido para a tela, e nada é redesenhado.
 - **Janela criada já na posição salva.** Movê-la depois para um monitor com outra escala dispararia `WM_DPICHANGED`, e ela cresceria a cada abertura.
 - **Janela ocupada com um diálogo** recusa arquivos de outros processos (`session::receive`). Nesse caso o arquivo abre em outra janela.
 - **Ordem no loop de mensagens:** `find::key` vem antes dos atalhos. Do contrário, Ctrl+A no campo de busca selecionaria o texto do editor, e F5 inseriria a data nele.
@@ -62,6 +63,6 @@ Medido em dezembro de 2026, num i7-13620H com Windows 11:
 - **Abra o app ao menos uma vez antes do commit.** Os testes automáticos não passam por `win::run`.
 - **Isole o teste** com a variável `BETTER_NOTEPAD_DATA` apontando para uma pasta temporária. Ela muda o banco e o nome da classe da janela, então o teste não toca nas abas do usuário.
 - **O usuário pode estar com o app aberto.** Encerre só os processos que você iniciou, nunca pelo nome.
-- **Automação:** envie `WM_COMMAND` com o ID do comando. Use `PostMessage` quando ele abrir um diálogo, porque `SendMessage` ficaria preso. Para preencher campos de outro processo use `WM_SETTEXT`; `SetDlgItemText` não funciona. Capture a janela com `PrintWindow` e a opção 2.
+- **Automação:** envie `WM_COMMAND` com o ID do comando. Use `PostMessage` quando ele abrir um diálogo, porque `SendMessage` ficaria preso. Para preencher campos de outro processo use `WM_SETTEXT`; `SetDlgItemText` não funciona. Capture a janela com `PrintWindow` e a opção 2. Ele **força o redesenho**, então não serve para verificar se a tela se atualiza sozinha: nesse caso, deixe a janela por cima e copie a tela (`CopyFromScreen`) só na área dela.
 - **Editor em testes automáticos:** crie um RichEdit invisível com `editor::create(null_mut(), WS_POPUP)`, como em `editor.rs`.
 - **Impressão:** com `PDF_TESTE` apontando para um arquivo de saída, `cargo test -- --ignored` gera um PDF real.

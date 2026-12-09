@@ -13,6 +13,7 @@ use std::io;
 use std::mem::zeroed;
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
+use std::time::Instant;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::Controls::{EM_GETMODIFY, EM_SETMODIFY};
@@ -63,11 +64,13 @@ thread_local! {
     static EDIT: Cell<HWND> = const { Cell::new(null_mut()) };
     static CREATED: Cell<i64> = const { Cell::new(0) };
     static CLOSED: RefCell<Vec<Closed>> = const { RefCell::new(Vec::new()) };
-    /// Primeira aba visível na barra.
-    static FIRST: Cell<usize> = const { Cell::new(0) };
-    /// Frações de passo da roda; touchpads mandam menos que um passo (120) por vez.
-    static WHEEL: Cell<i32> = const { Cell::new(0) };
-    static DRAGGING: Cell<bool> = const { Cell::new(false) };
+    /// Rolagem da barra de abas, em pixels: a do quadro atual e a de destino.
+    static SCROLL: Cell<f32> = const { Cell::new(0.0) };
+    static TARGET: Cell<f32> = const { Cell::new(0.0) };
+    /// Preenchido enquanto a animação roda.
+    static LAST_FRAME: Cell<Option<Instant>> = const { Cell::new(None) };
+    static DRAG: Cell<Drag> = const { Cell::new(Drag::Nothing) };
+    static DRAG_X: Cell<i32> = const { Cell::new(0) };
 }
 
 impl Tab {
@@ -533,97 +536,245 @@ pub fn mark_persisted() {
 
 // ---------- Barra de abas ----------
 
+pub const ANIMATION_TIMER: usize = 4;
+
+/// O que o botão esquerdo está segurando.
+#[derive(Clone, Copy, PartialEq)]
+enum Drag {
+    Nothing,
+    /// Distância entre o mouse e a borda esquerda da aba.
+    Tab(i32),
+    /// Distância entre o mouse e a borda esquerda do marcador de rolagem.
+    Thumb(i32),
+    /// "×" da aba com este id.
+    Close(i64),
+    NewTab,
+}
+
+/// Medidas da barra, em pixels. A faixa de rolagem só existe quando as abas não cabem.
+#[derive(Clone, Copy)]
 struct Strip {
-    height: i32,
-    /// Primeira aba visível, quantas cabem e a largura de cada uma.
-    first: usize,
-    shown: usize,
+    tabs_height: i32,
+    lane_height: i32,
+    /// Largura de cada aba, de todas juntas e do espaço visível para elas.
     width: i32,
+    total: i32,
+    view: i32,
+    /// Botões "+" e "×".
     button: i32,
+    /// Largura da janela, que é também a da faixa de rolagem.
+    right: i32,
 }
 
-/// As abas encolhem até `min`; depois disso a barra rola. Com `reveal`, rola só o necessário
-/// para mostrar essa aba.
-fn arrange(count: usize, reveal: Option<usize>, first: usize, available: i32, min: i32, max: i32) -> (usize, usize, i32) {
-    let width = (available / count.max(1) as i32).clamp(min, max);
-    let shown = ((available / width).max(1) as usize).min(count);
-    let first = reveal.map_or(first, |tab| first.min(tab).max((tab + 1).saturating_sub(shown)));
-    (first.min(count - shown), shown, width)
+impl Strip {
+    fn max_scroll(&self) -> f32 {
+        (self.total - self.view).max(0) as f32
+    }
+
+    /// Rolagem mais próxima de `scroll` que mostra a aba inteira.
+    fn revealing(&self, index: usize, scroll: f32) -> f32 {
+        let left = index as i32 * self.width;
+        scroll.max((left + self.width - self.view) as f32).min(left as f32).clamp(0.0, self.max_scroll())
+    }
+
+    /// Posição e largura do marcador de rolagem.
+    fn thumb(&self, scroll: f32) -> (i32, i32) {
+        let length = (self.right * self.view / self.total.max(1)).clamp(self.button.min(self.right), self.right);
+        let room = (self.right - length) as f32;
+        ((scroll / self.max_scroll().max(1.0) * room).round() as i32, length)
+    }
+
+    /// Rolagem que põe o marcador em `left`.
+    fn scroll_for_thumb(&self, left: i32) -> f32 {
+        let room = (self.right - self.thumb(0.0).1).max(1) as f32;
+        (left as f32 / room * self.max_scroll()).clamp(0.0, self.max_scroll())
+    }
 }
 
-pub fn strip_height(ui: Ui) -> i32 {
-    scale(ui, 32)
+/// As abas encolhem até `min`; depois disso a barra rola.
+fn tab_width(count: usize, view: i32, min: i32, max: i32) -> i32 {
+    (view / count.max(1) as i32).clamp(min, max)
+}
+
+/// Aproxima `current` de `target`, rápido no começo e devagar no fim.
+fn approach(current: f32, target: f32, seconds: f32) -> f32 {
+    let next = target + (current - target) * (-seconds / 0.06).exp();
+    if (next - target).abs() < 0.5 { target } else { next }
 }
 
 unsafe fn strip(ui: Ui) -> Strip {
-    arrange_strip(ui, None)
-}
-
-/// Rola a barra até a aba ativa aparecer.
-pub unsafe fn reveal_active(ui: Ui) {
-    arrange_strip(ui, Some(ACTIVE.get()));
-}
-
-unsafe fn arrange_strip(ui: Ui, reveal: Option<usize>) -> Strip {
     let mut client: RECT = zeroed();
     GetClientRect(ui.main, &mut client);
-    let button = scale(ui, 32);
     let count = TABS.with_borrow(Vec::len);
-    let (first, shown, width) =
-        arrange(count, reveal, FIRST.get(), client.right - button, scale(ui, 90), scale(ui, 200));
-    FIRST.set(first);
-    Strip { height: strip_height(ui), first, shown, width, button }
+    let button = scale(ui, 32);
+    let view = (client.right - button).max(1);
+    let width = tab_width(count, view, scale(ui, 90), scale(ui, 200));
+    let total = count as i32 * width;
+    let lane_height = if total > view { scale(ui, 10) } else { 0 };
+    let strip = Strip { tabs_height: scale(ui, 32), lane_height, width, total, view, button, right: client.right };
+    // Fechar abas ou alargar a janela pode deixar a rolagem além do fim.
+    SCROLL.set(SCROLL.get().clamp(0.0, strip.max_scroll()));
+    TARGET.set(TARGET.get().clamp(0.0, strip.max_scroll()));
+    strip
 }
 
-pub unsafe fn paint(ui: Ui, dc: HDC, right: i32) {
+pub unsafe fn strip_height(ui: Ui) -> i32 {
     let strip = strip(ui);
+    strip.tabs_height + strip.lane_height
+}
+
+unsafe fn redraw(ui: Ui, strip: &Strip) {
+    let rect = RECT { left: 0, top: 0, right: strip.right, bottom: strip.tabs_height + strip.lane_height };
+    InvalidateRect(ui.main, &rect, 0);
+}
+
+/// Rola a barra na hora, sem animação.
+unsafe fn jump_to(ui: Ui, strip: &Strip, scroll: f32) {
+    let scroll = scroll.clamp(0.0, strip.max_scroll());
+    SCROLL.set(scroll);
+    TARGET.set(scroll);
+    redraw(ui, strip);
+}
+
+/// Rola a barra com animação, a não ser que o Windows esteja com animações desligadas.
+unsafe fn scroll_to(ui: Ui, strip: &Strip, scroll: f32) {
+    let mut animate: i32 = 1;
+    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut animate).cast(), 0);
+    if animate == 0 || IsWindowVisible(ui.main) == 0 {
+        jump_to(ui, strip, scroll);
+        return;
+    }
+    TARGET.set(scroll.clamp(0.0, strip.max_scroll()));
+    start_animation(ui);
+}
+
+unsafe fn start_animation(ui: Ui) {
+    if LAST_FRAME.get().is_none() {
+        LAST_FRAME.set(Some(Instant::now()));
+        SetTimer(ui.main, ANIMATION_TIMER, USER_TIMER_MINIMUM, None);
+    }
+}
+
+/// Um quadro da rolagem.
+pub unsafe fn animate(ui: Ui) {
+    let now = Instant::now();
+    let seconds = LAST_FRAME.replace(Some(now)).map_or(0.0, |last| (now - last).as_secs_f32()).min(0.1);
+    let strip = strip(ui);
+    let dragging = matches!(DRAG.get(), Drag::Tab(_));
+    if dragging {
+        // Segurar a aba perto da borda continua rolando.
+        let (x, edge) = (DRAG_X.get(), strip.button / 2);
+        let direction = (x > strip.view - edge) as i32 - (x < edge) as i32;
+        let step = direction as f32 * strip.width as f32 * 6.0 * seconds;
+        TARGET.set((TARGET.get() + step).clamp(0.0, strip.max_scroll()));
+        drag_tab(ui, &strip);
+    }
+    SCROLL.set(approach(SCROLL.get(), TARGET.get(), seconds));
+    redraw(ui, &strip);
+    if SCROLL.get() == TARGET.get() && !dragging {
+        LAST_FRAME.set(None);
+        KillTimer(ui.main, ANIMATION_TIMER);
+    }
+}
+
+unsafe fn reveal_active(ui: Ui) {
+    let strip = strip(ui);
+    scroll_to(ui, &strip, strip.revealing(ACTIVE.get(), TARGET.get()));
+}
+
+/// A janela mudou de tamanho: acompanha sem animar.
+pub unsafe fn resized(ui: Ui) {
+    let strip = strip(ui);
+    jump_to(ui, &strip, strip.revealing(ACTIVE.get(), TARGET.get()));
+}
+
+pub unsafe fn paint(ui: Ui, dc: HDC) {
+    let strip = strip(ui);
+    let scroll = SCROLL.get();
+    let offset = scroll.round() as i32;
     let colors = theme::colors();
-    let bounds = RECT { left: 0, top: 0, right, bottom: strip.height };
+    let height = strip.tabs_height + strip.lane_height;
+    let bounds = RECT { left: 0, top: 0, right: strip.right, bottom: strip.tabs_height };
     // Desenha fora da tela e copia, para não piscar.
     let memory = CreateCompatibleDC(dc);
-    let bitmap = CreateCompatibleBitmap(dc, right.max(1), strip.height);
+    let bitmap = CreateCompatibleBitmap(dc, strip.right.max(1), height);
     let old_bitmap = SelectObject(memory, bitmap);
     let old_font = SelectObject(memory, GetCurrentObject(dc, OBJ_FONT as u32));
     SetBkMode(memory, TRANSPARENT as i32);
-    theme::fill(memory, &bounds, colors.bar);
+    theme::fill(memory, &RECT { bottom: height, ..bounds }, colors.bar);
     let text = |label: &str, mut rect: RECT, color: COLORREF, align: u32| {
         SetTextColor(memory, color);
         let flags = align | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
         DrawTextW(memory, wide(label).as_ptr(), -1, &mut rect, flags);
     };
-    let labels = labels();
-    for (slot, (name, modified)) in labels.iter().skip(strip.first).take(strip.shown).enumerate() {
-        let left = slot as i32 * strip.width;
+    // Abas cortadas pela borda não podem invadir o "+".
+    let saved = SaveDC(memory);
+    IntersectClipRect(memory, 0, 0, strip.view, strip.tabs_height);
+    for (index, (name, modified)) in labels().into_iter().enumerate() {
+        let left = index as i32 * strip.width - offset;
         let rect = RECT { left, right: left + strip.width, ..bounds };
-        let active = strip.first + slot == ACTIVE.get();
+        if rect.right <= 0 || left >= strip.view {
+            continue;
+        }
+        let active = index == ACTIVE.get();
         if active {
             theme::fill(memory, &rect, colors.background);
         }
         theme::fill(memory, &RECT { left: rect.right - 1, ..rect }, colors.line);
         let color = if active { colors.text } else { colors.bar_text };
-        let name = if *modified { format!("*{name}") } else { name.clone() };
+        let name = if modified { format!("*{name}") } else { name };
         let close = rect.right - strip.button * 3 / 4;
         text(&name, RECT { left: left + scale(ui, 10), right: close, ..rect }, color, DT_LEFT);
         text("×", RECT { left: close, ..rect }, color, DT_CENTER);
     }
-    let left = strip.shown as i32 * strip.width;
+    RestoreDC(memory, saved);
+    let left = strip.total.min(strip.view);
     text("+", RECT { left, right: left + strip.button, ..bounds }, colors.bar_text, DT_CENTER);
-    BitBlt(dc, 0, 0, right, strip.height, memory, 0, 0, SRCCOPY);
+    if strip.lane_height > 0 {
+        let (left, length) = strip.thumb(scroll);
+        let margin = strip.lane_height / 4;
+        let thumb = RECT { left, right: left + length, top: strip.tabs_height + margin, bottom: height - margin };
+        theme::fill(memory, &thumb, colors.disabled);
+    }
+    BitBlt(dc, 0, 0, strip.right, height, memory, 0, 0, SRCCOPY);
     SelectObject(memory, old_font);
     SelectObject(memory, old_bitmap);
     DeleteObject(bitmap);
     DeleteDC(memory);
 }
 
-/// Leva a aba ativa para a posição sob o mouse.
-unsafe fn drag(ui: Ui, strip: &Strip, x: i32, pressed: bool) {
-    if !pressed {
-        DRAGGING.set(false);
-        ReleaseCapture();
-        return;
+// ---------- Mouse na barra ----------
+
+/// Roda ou touchpad sobre a barra: só rola, sem trocar de aba. Tratada no loop de mensagens
+/// porque, conforme a configuração do Windows, ela vai para o editor, que tem o foco.
+pub unsafe fn wheel(ui: Ui, msg: &MSG) -> bool {
+    if !matches!(msg.message, WM_MOUSEWHEEL | WM_MOUSEHWHEEL) || IsWindowEnabled(ui.main) == 0 {
+        return false;
     }
-    let slot = (x.max(0) / strip.width).min(strip.shown as i32 - 1);
-    let (from, to) = (ACTIVE.get(), strip.first + slot as usize);
+    let mut point = POINT { x: msg.lParam as i16 as i32, y: (msg.lParam >> 16) as i16 as i32 };
+    if WindowFromPoint(point) != ui.main {
+        return false;
+    }
+    ScreenToClient(ui.main, &mut point);
+    let strip = strip(ui);
+    if !(0..strip.tabs_height + strip.lane_height).contains(&point.y) {
+        return false;
+    }
+    let delta = (msg.wParam >> 16) as i16 as f32 / 120.0;
+    let right = if msg.message == WM_MOUSEHWHEEL { delta } else { -delta };
+    scroll_to(ui, &strip, TARGET.get() + right * strip.width as f32 * 1.5);
+    true
+}
+
+/// Leva a aba ativa para perto do mouse. Usa a rolagem de destino, e não a do quadro atual:
+/// senão a animação que revela a aba clicada já a tiraria do lugar.
+unsafe fn drag_tab(ui: Ui, strip: &Strip) {
+    let Drag::Tab(grab) = DRAG.get() else {
+        return;
+    };
+    let left = (DRAG_X.get() - grab) as f32 + TARGET.get();
+    let last = TABS.with_borrow(Vec::len) - 1;
+    let (from, to) = (ACTIVE.get(), ((left / strip.width as f32).round().max(0.0) as usize).min(last));
     if from != to {
         TABS.with_borrow_mut(|tabs| {
             let tab = tabs.remove(from);
@@ -635,51 +786,75 @@ unsafe fn drag(ui: Ui, strip: &Strip, x: i32, pressed: bool) {
     }
 }
 
-/// Trata o mouse na barra: clique troca, arrastar reordena, "×" ou botão do meio fecha, "+" abre, roda rola.
+/// O mouse foi solto ou outra janela tomou o controle dele.
+pub fn cancel_drag() {
+    DRAG.set(Drag::Nothing);
+}
+
+/// Clique troca, arrastar reordena, "×" ou botão do meio fecha, "+" abre, faixa de baixo rola.
 pub unsafe fn mouse(ui: Ui, msg: u32, wparam: WPARAM, lparam: LPARAM) {
-    let mut point = POINT { x: lparam as i16 as i32, y: (lparam >> 16) as i16 as i32 };
-    if msg == WM_MOUSEWHEEL {
-        ScreenToClient(ui.main, &mut point);
-    }
+    let (x, y) = (lparam as i16 as i32, (lparam >> 16) as i16 as i32);
     let strip = strip(ui);
-    if msg == WM_MOUSEMOVE {
-        if DRAGGING.get() {
-            drag(ui, &strip, point.x, wparam & MK_LBUTTON != 0);
-        }
-        return;
-    }
-    let was_dragging = msg == WM_LBUTTONUP && DRAGGING.replace(false);
-    if was_dragging {
-        ReleaseCapture();
-        return;
-    }
-    if !(0..strip.height).contains(&point.y) || point.x < 0 {
-        return;
-    }
-    if msg == WM_MOUSEWHEEL {
-        // Só rola a barra; a aba ativa continua a mesma, ainda que saia de vista.
-        let total = WHEEL.get() + (wparam >> 16) as i16 as i32;
-        WHEEL.set(total % 120);
-        FIRST.set(strip.first.saturating_add_signed(-(total / 120) as isize));
-        InvalidateRect(ui.main, &RECT { left: 0, top: 0, right: i32::MAX, bottom: strip.height }, 0);
-        return;
-    }
-    let slot = (point.x / strip.width) as usize;
-    if slot >= strip.shown {
-        if msg == WM_LBUTTONUP && point.x < strip.shown as i32 * strip.width + strip.button {
-            open_blank(ui);
-        }
-        return;
-    }
-    let on_close = point.x >= (slot as i32 + 1) * strip.width - strip.button * 3 / 4;
+    let on_tabs = (0..strip.tabs_height).contains(&y);
+    let content = x + SCROLL.get().round() as i32;
+    let index = (on_tabs && x >= 0 && x < strip.view.min(strip.total)).then(|| (content / strip.width) as usize);
+    let index = index.filter(|&index| index < TABS.with_borrow(Vec::len));
+    let id = index.map(|index| TABS.with_borrow(|tabs| tabs[index].id));
+    let on_close = index.is_some_and(|i| content >= (i as i32 + 1) * strip.width - strip.button * 3 / 4);
+    let plus = strip.total.min(strip.view);
+    let on_plus = on_tabs && (plus..plus + strip.button).contains(&x);
     match msg {
-        WM_LBUTTONDOWN if !on_close => {
-            activate(ui, strip.first + slot);
-            DRAGGING.set(true);
+        WM_LBUTTONDOWN => {
+            let drag = match (index, id) {
+                (Some(_), Some(id)) if on_close => Drag::Close(id),
+                (Some(index), _) => {
+                    let grab = index as i32 * strip.width;
+                    activate(ui, index);
+                    Drag::Tab(x + TARGET.get().round() as i32 - grab)
+                }
+                _ if on_plus => Drag::NewTab,
+                _ if y >= strip.tabs_height && y < strip.tabs_height + strip.lane_height => {
+                    let (left, length) = strip.thumb(SCROLL.get());
+                    // Fora do marcador, ele vem para baixo do mouse.
+                    let grab = if (left..left + length).contains(&x) { x - left } else { length / 2 };
+                    jump_to(ui, &strip, strip.scroll_for_thumb(x - grab));
+                    Drag::Thumb(grab)
+                }
+                _ => return,
+            };
             SetCapture(ui.main);
+            DRAG_X.set(x);
+            DRAG.set(drag);
+            if matches!(drag, Drag::Tab(_)) && strip.lane_height > 0 {
+                start_animation(ui);
+            }
         }
-        WM_LBUTTONUP if on_close => close(ui, strip.first + slot),
-        WM_MBUTTONUP => close(ui, strip.first + slot),
+        WM_MOUSEMOVE if DRAG.get() != Drag::Nothing => {
+            if wparam & MK_LBUTTON == 0 {
+                ReleaseCapture();
+                return;
+            }
+            DRAG_X.set(x);
+            match DRAG.get() {
+                Drag::Tab(_) => drag_tab(ui, &strip),
+                Drag::Thumb(grab) => jump_to(ui, &strip, strip.scroll_for_thumb(x - grab)),
+                _ => {}
+            }
+        }
+        WM_LBUTTONUP => {
+            let drag = DRAG.replace(Drag::Nothing);
+            ReleaseCapture();
+            match (drag, index) {
+                (Drag::Close(pressed), Some(index)) if on_close && id == Some(pressed) => close(ui, index),
+                (Drag::NewTab, _) if on_plus => open_blank(ui),
+                _ => {}
+            }
+        }
+        WM_MBUTTONUP => {
+            if let Some(index) = index {
+                close(ui, index);
+            }
+        }
         _ => {}
     }
 }
@@ -688,21 +863,50 @@ pub unsafe fn mouse(ui: Ui, msg: u32, wparam: WPARAM, lparam: LPARAM) {
 mod tests {
     use super::*;
 
+    fn strip_of(count: i32) -> Strip {
+        let width = tab_width(count as usize, 800, 90, 200);
+        Strip { tabs_height: 32, lane_height: 10, width, total: count * width, view: 800, button: 32, right: 832 }
+    }
+
     #[test]
-    fn strip_shrinks_then_scrolls_only_when_needed() {
-        assert_eq!(arrange(1, Some(0), 0, 800, 90, 200), (0, 1, 200));
-        assert_eq!(arrange(8, Some(7), 0, 800, 90, 200), (0, 8, 100));
-        assert_eq!(arrange(20, Some(0), 0, 800, 90, 200), (0, 8, 90));
-        assert_eq!(arrange(20, Some(19), 0, 800, 90, 200), (12, 8, 90));
-        assert_eq!(arrange(20, Some(15), 12, 800, 90, 200), (12, 8, 90));
-        assert_eq!(arrange(20, Some(5), 12, 800, 90, 200), (5, 8, 90));
-        assert_eq!(arrange(9, Some(8), 12, 800, 90, 200), (1, 8, 90));
+    fn tabs_shrink_then_scroll() {
+        assert_eq!(tab_width(0, 800, 90, 200), 200);
+        assert_eq!(tab_width(8, 800, 90, 200), 100);
+        assert_eq!(tab_width(20, 800, 90, 200), 90);
+        assert_eq!(strip_of(8).max_scroll(), 0.0);
+        assert_eq!(strip_of(20).max_scroll(), 1000.0);
+    }
+
+    #[test]
+    fn revealing_scrolls_only_as_needed() {
+        let strip = strip_of(20);
+        assert_eq!(strip.revealing(0, 500.0), 0.0);
+        assert_eq!(strip.revealing(19, 0.0), 1000.0);
+        assert_eq!(strip.revealing(10, 500.0), 500.0);
+        assert_eq!(strip.revealing(5, 500.0), 450.0);
         // Durante a abertura a janela muda de tamanho antes de haver abas.
-        assert_eq!(arrange(0, Some(0), 0, 800, 90, 200), (0, 0, 200));
-        // Roda do mouse: a ativa pode sair de vista, mas a barra não passa do fim.
-        assert_eq!(arrange(20, None, 5, 800, 90, 200), (5, 8, 90));
-        assert_eq!(arrange(20, None, 15, 800, 90, 200), (12, 8, 90));
-        assert_eq!(arrange(3, Some(2), 0, 10, 90, 200), (2, 1, 90));
+        assert_eq!(strip_of(0).revealing(0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn thumb_covers_the_whole_lane() {
+        let strip = strip_of(20);
+        let (left, length) = strip.thumb(1000.0);
+        assert_eq!((strip.thumb(0.0).0, left + length), (0, strip.right));
+        assert_eq!(strip.scroll_for_thumb(left), 1000.0);
+        assert_eq!(strip.scroll_for_thumb(-50), 0.0);
+    }
+
+    #[test]
+    fn animation_reaches_the_target() {
+        let mut position = 0.0;
+        let frames = (0..100).take_while(|_| {
+            let next = approach(position, 135.0, 0.016);
+            assert!(next > position && next <= 135.0);
+            position = next;
+            position != 135.0
+        });
+        assert!(frames.count() < 30);
     }
 
     #[test]

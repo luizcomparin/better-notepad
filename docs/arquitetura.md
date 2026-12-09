@@ -39,9 +39,11 @@ O estado da interface fica em `thread_local!`, perto de quem o usa. `Ui` é uma 
 
 **Barra de abas**
 - A roda do mouse só rola a barra, sem trocar de aba (pedido do usuário). A ativa pode sair de vista; trocar de aba ou redimensionar a janela a traz de volta.
+- A rolagem é em pixels e animada: `SCROLL` é a posição do quadro atual e `TARGET`, a de destino. O timer da animação só roda enquanto há movimento.
+- Quando as abas não cabem, surge embaixo delas uma faixa com o marcador de rolagem, que pode ser arrastado. Ela muda a altura da barra, e `layout` precisa rodar quando a quantidade de abas muda.
 
 **Teclado** (loop em `win::run`)
-- A ordem importa: teclas da barra de busca, zoom com a roda, atalhos do app e, por fim, Tab entre os controles da barra.
+- A ordem importa: teclas da barra de busca, roda sobre as abas, zoom com a roda, atalhos do app e, por fim, Tab entre os controles da barra.
 
 **Salvar** (`win::save`)
 1. Compara o `Stamp` (data e tamanho) com o do disco; se mudou, pergunta antes de sobrescrever.

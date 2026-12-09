@@ -33,7 +33,7 @@ use theme::Theme;
 
 const APP_NAME: &str = "Better Notepad";
 const STATUS_TIMER: usize = 1;
-const DISK_TIMER: usize = 3; // 2 é session::AUTOSAVE_TIMER
+const DISK_TIMER: usize = 3; // 2 é session::AUTOSAVE_TIMER; 4, tabs::ANIMATION_TIMER
 
 const NEW: u16 = 100;
 const NEW_WINDOW: u16 = 101;
@@ -198,6 +198,7 @@ pub fn run() {
         let mut msg: MSG = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             let handled = find::key(ui, &msg)
+                || tabs::wheel(ui, &msg)
                 || wheel_zoom(ui, &msg)
                 || TranslateAcceleratorW(main, table, &msg) != 0
                 || find::navigate(&msg);
@@ -219,12 +220,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     match msg {
         WM_SIZE => {
             if wparam as u32 != SIZE_MINIMIZED {
-                tabs::reveal_active(ui);
+                tabs::resized(ui);
             }
             layout(ui);
         }
         WM_PAINT => paint(ui),
-        WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MBUTTONUP | WM_MOUSEWHEEL => tabs::mouse(ui, msg, wparam, lparam),
+        WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MBUTTONUP => tabs::mouse(ui, msg, wparam, lparam),
+        WM_CAPTURECHANGED => tabs::cancel_drag(),
         WM_ERASEBKGND => return 1,
         WM_SETTINGCHANGE if theme::is_theme_change(lparam) => theme::apply(ui),
         WM_SYSCOLORCHANGE => theme::apply(ui),
@@ -250,6 +252,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_TIMER if wparam == session::AUTOSAVE_TIMER => {
             session::persist(ui);
         }
+        WM_TIMER if wparam == tabs::ANIMATION_TIMER => tabs::animate(ui),
         WM_TIMER if wparam == DISK_TIMER => tabs::check_disk(ui, true),
         // Voltando de outro programa, que pode ter mexido no arquivo.
         WM_ACTIVATEAPP if wparam != 0 => tabs::check_disk(ui, false),
@@ -609,6 +612,23 @@ unsafe fn status_font(ui: Ui) -> HFONT {
 
 /// Desenha a barra de abas e a de status.
 unsafe fn paint(ui: Ui) {
+    let mut paint: PAINTSTRUCT = zeroed();
+    let dc = BeginPaint(ui.main, &mut paint);
+    let font = status_font(ui);
+    let old = SelectObject(dc, font);
+    if paint.rcPaint.top < tabs::strip_height(ui) {
+        tabs::paint(ui, dc);
+    }
+    // A animação das abas repinta só a parte de cima, sem recalcular esta.
+    if paint.rcPaint.bottom > status_rect(ui).top {
+        paint_status(ui, dc);
+    }
+    SelectObject(dc, old);
+    EndPaint(ui.main, &paint);
+    DeleteObject(font);
+}
+
+unsafe fn paint_status(ui: Ui, dc: HDC) {
     let (line, column) = editor::caret_position(ui.edit(), WRAPPED.get());
     let format = tabs::format();
     let eol = if format.mixed_eol {
@@ -630,12 +650,7 @@ unsafe fn paint(ui: Ui) {
         (bar.right - scale(ui, 130), format.encoding.label().to_owned()),
     ];
 
-    let font = status_font(ui);
-    let mut paint: PAINTSTRUCT = zeroed();
-    let dc = BeginPaint(ui.main, &mut paint);
-    let old = SelectObject(dc, font);
     let colors = theme::colors();
-    tabs::paint(ui, dc, bar.right);
     SetTextColor(dc, colors.bar_text);
     let mut size: SIZE = zeroed();
     GetTextExtentPoint32W(dc, w!("0"), 1, &mut size);
@@ -653,9 +668,6 @@ unsafe fn paint(ui: Ui) {
             ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &RECT { right: left + 1, ..rect }, null(), 0, null());
         }
     }
-    SelectObject(dc, old);
-    EndPaint(ui.main, &paint);
-    DeleteObject(font);
 }
 
 /// Devolve a barra de menus, o menu Editar (que também serve de menu de contexto) e o de recentes.
