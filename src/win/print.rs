@@ -1,7 +1,7 @@
 //! Impressão: nome do arquivo no topo e número da página no rodapé, como no Bloco de Notas.
 
 use super::editor::{self, Font};
-use super::{file_name, message, send, wide, Ui, FONT};
+use super::{message, tabs, send, wide, Ui, FONT};
 use crate::richedit::*;
 use std::cell::Cell;
 use std::mem::{size_of, zeroed};
@@ -47,7 +47,7 @@ pub unsafe fn page_setup(ui: Ui) {
 
 pub unsafe fn print(ui: Ui) {
     let setup = SETUP.get();
-    let selected = editor::selected_text(ui.edit);
+    let selected = editor::selected_text(ui.edit());
     let mut dialog: PRINTDLGW = zeroed();
     dialog.lStructSize = size_of::<PRINTDLGW>() as u32;
     dialog.hwndOwner = ui.main;
@@ -63,14 +63,14 @@ pub unsafe fn print(ui: Ui) {
         return;
     }
     SETUP.set(Setup { devmode: dialog.hDevMode, devnames: dialog.hDevNames, ..setup });
-    let text = if dialog.Flags & PD_SELECTION != 0 { selected } else { editor::get_text(ui.edit) };
+    let text = if dialog.Flags & PD_SELECTION != 0 { selected } else { editor::get_text(ui.edit()) };
     let pages = if dialog.Flags & PD_PAGENUMS != 0 {
         dialog.nFromPage as usize..=dialog.nToPage as usize
     } else {
         1..=usize::MAX
     };
     let dc = dialog.hDC;
-    if !print_text(dc, &text, &FONT.get(), setup.margins, &file_name(), None, pages) {
+    if !print_text(dc, &text, &FONT.get(), setup.margins, &tabs::with(|tab| tab.name()), None, pages) {
         message(ui.main, "Não foi possível imprimir.", MB_ICONERROR);
     }
     DeleteDC(dc);
@@ -119,8 +119,7 @@ unsafe fn print_text(
 
     let log = LOGFONTW { lfHeight: -(font.decipoints * dpi_y / 720), lfWidth: 0, ..font.log };
     let header_font = CreateFontIndirectW(&log);
-    let length = GETTEXTLENGTHEX { flags: GTL_NUMCHARS | GTL_PRECISE, codepage: 1200 };
-    let end = send(edit, EM_GETTEXTLENGTHEX, &raw const length as usize, 0) as i32;
+    let end = editor::length(edit) as i32;
     let mut position = 0;
     let mut ok = true;
     for page in 1..=*pages.end() {

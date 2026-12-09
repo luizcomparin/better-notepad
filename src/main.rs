@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod document;
+mod store;
 #[cfg(windows)]
 #[allow(non_snake_case, clippy::upper_case_acronyms)]
 mod richedit;

@@ -1,0 +1,260 @@
+//! Liga a janela ao banco: restaurar, salvar sozinho, configurações e conversa entre janelas.
+
+use super::editor::Font;
+use super::tabs;
+use super::theme::{self, Theme};
+use super::{wide, Ui, FONT, WRAPPED, ZOOM};
+use crate::store::{Arrangement, SavedTab, Store};
+use std::cell::{Cell, RefCell};
+use std::ffi::{OsStr, OsString};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::mem::{size_of, zeroed};
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
+use std::ptr::{null, null_mut};
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Gdi::{MonitorFromRect, MONITOR_DEFAULTTONULL};
+use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
+use windows_sys::Win32::System::Threading::{CreateMutexW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+pub const AUTOSAVE_TIMER: usize = 2;
+/// Enviada pela própria janela: abrir o `Box<PathBuf>` em lparam.
+pub const WM_OPEN_PATH: u32 = WM_APP;
+const COPY_PATH: usize = 0x424E;
+/// Muda a pasta do banco e isola o app das outras janelas; usado em testes.
+const DATA_DIR: &str = "BETTER_NOTEPAD_DATA";
+
+thread_local! {
+    static STORE: RefCell<Option<Store>> = const { RefCell::new(None) };
+    static WINDOW: Cell<i64> = const { Cell::new(0) };
+    static LOCK: Cell<HANDLE> = const { Cell::new(null_mut()) };
+    static SCHEDULED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Nome da classe da janela e prefixo das travas.
+pub fn instance_name() -> String {
+    match std::env::var_os(DATA_DIR) {
+        None => "BetterNotepad".into(),
+        Some(dir) => {
+            let mut hasher = DefaultHasher::new();
+            dir.hash(&mut hasher);
+            format!("BetterNotepad-{:x}", hasher.finish())
+        }
+    }
+}
+
+// Cada janela segura um mutex com seu número; se o processo morre, o Windows o solta.
+fn lock_name(window: i64) -> Vec<u16> {
+    wide(&format!("Local\\{}-{window}", instance_name()))
+}
+
+fn alive(window: i64) -> bool {
+    unsafe {
+        let handle = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, lock_name(window).as_ptr());
+        if handle.is_null() {
+            // Sem permissão (janela de administrador) ainda quer dizer que existe.
+            return GetLastError() == ERROR_ACCESS_DENIED;
+        }
+        CloseHandle(handle);
+        true
+    }
+}
+
+/// Abre o banco. Sem ele o app funciona, só não lembra de nada.
+pub fn start() -> Result<(), String> {
+    let dir = std::env::var_os(DATA_DIR)
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("LOCALAPPDATA").map(|dir| Path::new(&dir).join("BetterNotepad")))
+        .ok_or("LOCALAPPDATA não está definida")?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let mut store = Store::open(&dir.join("data.db")).map_err(|e| e.to_string())?;
+    let lock = |id| LOCK.set(unsafe { CreateMutexW(null(), 0, lock_name(id).as_ptr()) });
+    let window = store.start_window(lock, alive).map_err(|e| e.to_string())?;
+    WINDOW.set(window);
+    STORE.set(Some(store));
+    Ok(())
+}
+
+/// Fecha o banco e deixa a próxima janela herdar as abas.
+pub fn stop() {
+    STORE.set(None);
+    let lock = LOCK.replace(null_mut());
+    if !lock.is_null() {
+        unsafe { CloseHandle(lock) };
+    }
+}
+
+/// Base dos números das abas desta janela, para não coincidirem com os de outra.
+pub fn first_tab_id() -> i64 {
+    WINDOW.get() << 20
+}
+
+pub fn saved_tabs() -> Result<Vec<SavedTab>, String> {
+    STORE.with_borrow(|store| store.as_ref().map_or(Ok(Vec::new()), |s| s.tabs(WINDOW.get()).map_err(|e| e.to_string())))
+}
+
+pub fn others_alive() -> bool {
+    STORE.with_borrow(|store| store.as_ref().is_some_and(|s| s.others_alive(WINDOW.get(), alive).unwrap_or(false)))
+}
+
+pub fn forget_window() {
+    STORE.with_borrow_mut(|store| {
+        if let Some(store) = store {
+            let _ = store.forget_window(WINDOW.get());
+        }
+    });
+}
+
+/// Agenda um salvamento. Textos enormes são gravados com menos frequência.
+pub unsafe fn schedule(ui: Ui, text_len: usize) {
+    if !SCHEDULED.replace(true) {
+        SetTimer(ui.main, AUTOSAVE_TIMER, if text_len > 2_000_000 { 15_000 } else { 2_000 }, None);
+    }
+}
+
+/// Grava abas e rascunhos. `false` se não deu: aí fechar a janela tem de perguntar.
+pub unsafe fn persist(ui: Ui) -> bool {
+    KillTimer(ui.main, AUTOSAVE_TIMER);
+    SCHEDULED.set(false);
+    if STORE.with_borrow(Option::is_none) {
+        return false;
+    }
+    let (changed, arrangement): (Vec<SavedTab>, Arrangement) = tabs::snapshot();
+    let saved = STORE.with_borrow_mut(|store| {
+        store.as_mut().is_some_and(|s| s.save(WINDOW.get(), &changed, &arrangement).is_ok())
+    });
+    if saved {
+        tabs::mark_persisted();
+    }
+    saved
+}
+
+// ---------- Configurações ----------
+
+fn get(key: &str) -> Option<String> {
+    STORE.with_borrow(|store| store.as_ref()?.setting(key))
+}
+
+fn set(key: &str, value: &str) {
+    STORE.with_borrow(|store| {
+        if let Some(store) = store {
+            let _ = store.set_setting(key, value);
+        }
+    });
+}
+
+pub fn load_settings() {
+    if let Some(zoom) = get("zoom").and_then(|v| v.parse().ok()) {
+        ZOOM.set(i32::clamp(zoom, 10, 500));
+    }
+    WRAPPED.set(get("wrap").as_deref() == Some("1"));
+    if let Some(&theme) = get("theme").and_then(|v| v.parse().ok()).and_then(|i: usize| Theme::ALL.get(i)) {
+        theme::set(theme);
+    }
+    if let Some(font) = get("font").as_deref().and_then(parse_font) {
+        FONT.set(font);
+    }
+}
+
+pub fn save_settings() {
+    set("zoom", &ZOOM.get().to_string());
+    set("wrap", if WRAPPED.get() { "1" } else { "0" });
+    let theme = Theme::ALL.iter().position(|&t| t == theme::current()).unwrap_or(0);
+    set("theme", &theme.to_string());
+    set("font", &format_font(&FONT.get()));
+}
+
+fn format_font(font: &Font) -> String {
+    let log = &font.log;
+    let len = log.lfFaceName.iter().position(|&u| u == 0).unwrap_or(32);
+    let face = String::from_utf16_lossy(&log.lfFaceName[..len]);
+    format!("{}|{}|{}|{}|{face}", font.decipoints, log.lfWeight, log.lfItalic, log.lfCharSet)
+}
+
+fn parse_font(text: &str) -> Option<Font> {
+    let mut parts = text.splitn(5, '|');
+    let mut font = Font { decipoints: parts.next()?.parse().ok()?, ..Font::default() };
+    font.log.lfWeight = parts.next()?.parse().ok()?;
+    font.log.lfItalic = parts.next()?.parse().ok()?;
+    font.log.lfCharSet = parts.next()?.parse().ok()?;
+    font.log.lfFaceName = [0; 32];
+    for (slot, unit) in font.log.lfFaceName[..31].iter_mut().zip(parts.next()?.encode_utf16()) {
+        *slot = unit;
+    }
+    (font.decipoints > 0).then_some(font)
+}
+
+/// Posição da janela ao fechar e se estava maximizada, caso ainda caiba em algum monitor.
+pub unsafe fn window_rect() -> Option<(RECT, bool)> {
+    let saved = get("window")?;
+    let values: Vec<i32> = saved.split(' ').filter_map(|v| v.parse().ok()).collect();
+    let &[left, top, right, bottom, maximized] = &values[..] else {
+        return None;
+    };
+    let rect = RECT { left, top, right, bottom };
+    let visible = right - left > 100 && bottom - top > 100 && !MonitorFromRect(&rect, MONITOR_DEFAULTTONULL).is_null();
+    visible.then_some((rect, maximized != 0))
+}
+
+pub unsafe fn save_window_rect(ui: Ui) {
+    let mut placement: WINDOWPLACEMENT = zeroed();
+    placement.length = size_of::<WINDOWPLACEMENT>() as u32;
+    GetWindowPlacement(ui.main, &mut placement);
+    let maximized = IsZoomed(ui.main) != 0 || (IsIconic(ui.main) != 0 && placement.flags & WPF_RESTORETOMAXIMIZED != 0);
+    let mut rect = placement.rcNormalPosition;
+    if !maximized && IsIconic(ui.main) == 0 {
+        GetWindowRect(ui.main, &mut rect);
+    }
+    set("window", &format!("{} {} {} {} {}", rect.left, rect.top, rect.right, rect.bottom, maximized as i32));
+}
+
+// ---------- Abrir arquivo numa janela que já existe ----------
+
+/// Pede à janela usada por último que abra o arquivo. `false` se não houver ou ela não puder.
+pub unsafe fn forward(path: &Path) -> bool {
+    let window = FindWindowW(wide(&instance_name()).as_ptr(), null());
+    if window.is_null() {
+        return false;
+    }
+    let mut process = 0;
+    GetWindowThreadProcessId(window, &mut process);
+    AllowSetForegroundWindow(process);
+    let units: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let data = COPYDATASTRUCT { dwData: COPY_PATH, cbData: (units.len() * 2) as u32, lpData: units.as_ptr() as *mut _ };
+    let mut accepted = 0;
+    let sent = SendMessageTimeoutW(window, WM_COPYDATA, 0, &raw const data as isize, SMTO_ABORTIFHUNG, 2000, &mut accepted);
+    sent != 0 && accepted == 1
+}
+
+/// Responde logo e abre depois, para não prender o outro processo.
+pub unsafe fn receive(ui: Ui, lparam: LPARAM) -> bool {
+    let data = &*(lparam as *const COPYDATASTRUCT);
+    // Com um diálogo aberto, trocar de aba confundiria a operação em andamento.
+    if data.dwData != COPY_PATH || data.lpData.is_null() || IsWindowEnabled(ui.main) == 0 {
+        return false;
+    }
+    let units = std::slice::from_raw_parts(data.lpData as *const u16, data.cbData as usize / 2);
+    let path = PathBuf::from(OsString::from_wide(units));
+    PostMessageW(ui.main, WM_OPEN_PATH, 0, Box::into_raw(Box::new(path)) as isize) != 0
+}
+
+pub fn absolute(arg: &OsStr) -> PathBuf {
+    std::path::absolute(arg).unwrap_or_else(|_| arg.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn font_round_trips() {
+        let mut font = Font { decipoints: 145, ..Font::default() };
+        font.log.lfItalic = 255;
+        let text = format_font(&font);
+        assert_eq!(text, "145|400|255|1|Consolas");
+        assert_eq!(format_font(&parse_font(&text).unwrap()), text);
+        assert!(parse_font("lixo").is_none());
+    }
+}

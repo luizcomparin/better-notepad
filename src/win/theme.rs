@@ -1,7 +1,8 @@
 //! Tema claro e escuro. O Windows não documenta menus e barras de rolagem escuros para
 //! apps Win32; usamos as mesmas mensagens e funções internas que o Notepad++ usa.
 
-use super::{editor, Ui, FONT};
+use super::editor::{self, Font};
+use super::{send, tabs, Ui, FONT};
 use crate::richedit::EM_SETBKGNDCOLOR;
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -115,31 +116,39 @@ pub unsafe fn apply(ui: Ui) {
         };
     DARK.set(dark);
 
-    // Funções sem nome da uxtheme, localizadas pelo número.
-    let uxtheme = GetModuleHandleW(w!("uxtheme.dll"));
-    let internal = |ordinal: usize| GetProcAddress(uxtheme, ordinal as *const u8);
-    if let Some(set_preferred_app_mode) = internal(135) {
+    if let Some(set_preferred_app_mode) = uxtheme(135) {
         const FORCE_DARK: i32 = 2;
         const FORCE_LIGHT: i32 = 3;
         let f: unsafe extern "system" fn(i32) -> i32 = transmute(set_preferred_app_mode);
         f(if dark { FORCE_DARK } else { FORCE_LIGHT });
     }
-    if let Some(allow_dark_mode_for_window) = internal(133) {
-        let f: unsafe extern "system" fn(HWND, u8) -> u8 = transmute(allow_dark_mode_for_window);
-        f(ui.edit, dark as u8);
-    }
-    if let Some(flush_menu_themes) = internal(136) {
+    if let Some(flush_menu_themes) = uxtheme(136) {
         flush_menu_themes();
     }
-
     let value = dark as i32;
     DwmSetWindowAttribute(ui.main, DWMWA_USE_IMMERSIVE_DARK_MODE as u32, (&raw const value).cast(), 4);
-    SetWindowTheme(ui.edit, if dark { w!("DarkMode_Explorer") } else { w!("Explorer") }, null_mut());
-
-    let colors = colors();
-    super::send(ui.edit, EM_SETBKGNDCOLOR, 0, colors.background as isize);
-    editor::set_format(ui.edit, &FONT.get(), colors.text);
+    for edit in tabs::edits() {
+        style_editor(edit, &FONT.get());
+    }
     RedrawWindow(ui.main, null_mut(), null_mut(), RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
+}
+
+/// Funções sem nome da uxtheme, localizadas pelo número.
+unsafe fn uxtheme(ordinal: usize) -> FARPROC {
+    GetProcAddress(GetModuleHandleW(w!("uxtheme.dll")), ordinal as *const u8)
+}
+
+/// Aplica fonte e cores do tema atual a um editor.
+pub unsafe fn style_editor(edit: HWND, font: &Font) {
+    let dark = DARK.get();
+    if let Some(allow_dark_mode_for_window) = uxtheme(133) {
+        let f: unsafe extern "system" fn(HWND, u8) -> u8 = transmute(allow_dark_mode_for_window);
+        f(edit, dark as u8);
+    }
+    SetWindowTheme(edit, if dark { w!("DarkMode_Explorer") } else { w!("Explorer") }, null_mut());
+    let colors = colors();
+    send(edit, EM_SETBKGNDCOLOR, 0, colors.background as isize);
+    editor::set_format(edit, font, colors.text);
 }
 
 // ---------- Barra de menus escura ----------
@@ -161,7 +170,7 @@ struct MenuItemDraw {
     position: i32,
 }
 
-unsafe fn fill(dc: HDC, rect: &RECT, color: COLORREF) {
+pub unsafe fn fill(dc: HDC, rect: &RECT, color: COLORREF) {
     SetDCBrushColor(dc, color);
     FillRect(dc, rect, GetStockObject(DC_BRUSH));
 }

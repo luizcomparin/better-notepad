@@ -3,6 +3,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
+use std::time::UNIX_EPOCH;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Encoding {
@@ -102,6 +103,20 @@ pub fn encode(text: &str, format: Format) -> Result<Vec<u8>, Unrepresentable> {
         Encoding::Utf16Be => utf16().flat_map(u16::to_be_bytes).collect(),
         Encoding::Ansi => text.chars().map(char_to_ansi).collect::<Option<_>>().ok_or(Unrepresentable)?,
     })
+}
+
+/// Identifica a versão de um arquivo, para notar se outro programa mexeu nele.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    /// Nanossegundos desde 1970.
+    pub modified_at: i64,
+    pub size: i64,
+}
+
+pub fn stamp(path: &Path) -> Option<Stamp> {
+    let metadata = fs::metadata(path).ok()?;
+    let modified = metadata.modified().ok()?.duration_since(UNIX_EPOCH).unwrap_or_default();
+    Some(Stamp { modified_at: modified.as_nanos() as i64, size: metadata.len() as i64 })
 }
 
 pub fn read_file(path: &Path) -> io::Result<(String, Format)> {

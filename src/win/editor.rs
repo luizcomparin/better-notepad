@@ -131,11 +131,14 @@ unsafe fn stream_in(edit: HWND, units: &[u16], flags: u32) {
 }
 
 pub unsafe fn set_text(edit: HWND, text: &str) {
+    // Carregar não é editar: sem avisos de alteração.
+    let events = send(edit, EM_SETEVENTMASK, 0, 0);
     let units: Vec<u16> = text.encode_utf16().map(|u| if u == LF { CR } else { u }).collect();
     stream_in(edit, &units, 0);
     send(edit, EM_EMPTYUNDOBUFFER, 0, 0);
     send(edit, EM_SETMODIFY, 0, 0);
     send(edit, EM_SETSEL, 0, 0);
+    send(edit, EM_SETEVENTMASK, 0, events);
 }
 
 pub unsafe fn get_text(edit: HWND) -> String {
@@ -151,10 +154,13 @@ fn to_string(mut units: Vec<u16>) -> String {
     String::from_utf16_lossy(&units)
 }
 
+pub unsafe fn length(edit: HWND) -> usize {
+    let request = GETTEXTLENGTHEX { flags: GTL_NUMCHARS | GTL_PRECISE, codepage: 1200 };
+    send(edit, EM_GETTEXTLENGTHEX, &raw const request as usize, 0).max(0) as usize
+}
+
 unsafe fn get_units(edit: HWND) -> Vec<u16> {
-    let length = GETTEXTLENGTHEX { flags: GTL_NUMCHARS | GTL_PRECISE, codepage: 1200 };
-    let len = send(edit, EM_GETTEXTLENGTHEX, &raw const length as usize, 0).max(0) as usize;
-    let mut buffer = vec![0u16; len + 1];
+    let mut buffer = vec![0u16; length(edit) + 1];
     let mut request: GETTEXTEX = zeroed();
     request.cb = (buffer.len() * 2) as u32;
     request.codepage = 1200;
@@ -244,7 +250,7 @@ impl Query<'_> {
             self.find(edit, sel.cpMax, -1).or_else(|| self.find(edit, 0, -1))
         } else {
             let before = if sel.cpMin > 0 { self.find(edit, sel.cpMin, 0) } else { None };
-            before.or_else(|| self.find(edit, get_units(edit).len() as i32, 0))
+            before.or_else(|| self.find(edit, length(edit) as i32, 0))
         };
         if let Some(range) = found {
             select(edit, range);

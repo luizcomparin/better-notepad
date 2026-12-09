@@ -3,7 +3,8 @@
 Substituto leve do Bloco de Notas. Rust + Win32 nativo (RichEdit em modo texto puro).
 
 - `src/document.rs`: núcleo portátil (codificações, quebras de linha, leitura e gravação).
-- `src/win.rs`: interface do Windows.
+- `src/store.rs`: banco SQLite (configurações, abas e rascunhos), em `%LOCALAPPDATA%\BetterNotepad`.
+- `src/win.rs` e `src/win/`: interface do Windows.
 
 Metas: abrir em menos de 50 ms, menos de 20 MB de RAM, `.exe` único de até 3 MB.
 

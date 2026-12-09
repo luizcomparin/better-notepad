@@ -58,7 +58,7 @@ pub unsafe fn open(ui: Ui, replacing: bool) {
         DestroyWindow(DIALOG.get());
     }
     let search = search();
-    let selected: Vec<u16> = editor::selected_text(ui.edit).encode_utf16().collect();
+    let selected: Vec<u16> = editor::selected_text(ui.edit()).encode_utf16().collect();
     if !selected.is_empty() && selected.len() < TEXT_LEN && !selected.contains(&(b'\n' as u16)) {
         (*search).what = [0; TEXT_LEN];
         (&mut (*search).what)[..selected.len()].copy_from_slice(&selected);
@@ -92,16 +92,16 @@ pub unsafe fn handle(ui: Ui, msg: u32) -> bool {
     if flags & FR_DIALOGTERM != 0 {
         DIALOG.set(null_mut());
     } else if flags & FR_REPLACEALL != 0 {
-        if query.replace_all(ui.edit, &with) == 0 {
+        if query.replace_all(ui.edit(), &with) == 0 {
             not_found(ui, &what);
         }
     } else if flags & (FR_REPLACE | FR_FINDNEXT) != 0 {
         if flags & FR_REPLACE != 0 {
-            query.replace_selection(ui.edit, &with);
+            query.replace_selection(ui.edit(), &with);
         }
         // O diálogo de substituir não tem direção: sempre busca para baixo.
         let down = REPLACING.get() || flags & FR_DOWN != 0;
-        if !query.select_next(ui.edit, down) && flags & FR_REPLACE == 0 {
+        if !query.select_next(ui.edit(), down) && flags & FR_REPLACE == 0 {
             not_found(ui, &what);
         }
     }
@@ -117,7 +117,7 @@ pub unsafe fn repeat(ui: Ui, down: bool) {
         return;
     }
     let flags = (*search).dialog.Flags & (FR_MATCHCASE | FR_WHOLEWORD);
-    if !(Query { what: &what, flags }).select_next(ui.edit, down) {
+    if !(Query { what: &what, flags }).select_next(ui.edit(), down) {
         not_found(ui, &what);
     }
 }
@@ -138,13 +138,13 @@ thread_local! {
 }
 
 pub unsafe fn go_to_line(ui: Ui, current: usize) {
-    let starts = editor::line_starts(ui.edit);
+    let starts = editor::line_starts(ui.edit());
     LINES.set((current, starts.len()));
     let template = go_to_template();
     let line = DialogBoxIndirectParamW(null_mut(), template.as_ptr().cast(), ui.main, Some(go_to_proc), 0);
     if line > 0 {
         let start = starts[line as usize - 1];
-        editor::select(ui.edit, CHARRANGE { cpMin: start, cpMax: start });
+        editor::select(ui.edit(), CHARRANGE { cpMin: start, cpMax: start });
     }
 }
 
