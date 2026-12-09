@@ -99,11 +99,17 @@ pub fn run() {
 
         let instance = GetModuleHandleW(null());
         let class_name = wide(&session::instance_name());
+        // Ícone 1 de app.rc, no tamanho exato que o Windows vai mostrar.
+        let icon = |metric| {
+            let size = GetSystemMetrics(metric);
+            LoadImageW(instance, std::ptr::without_provenance(1), IMAGE_ICON, size, size, LR_DEFAULTCOLOR)
+        };
         let class = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(wndproc),
             hInstance: instance,
-            hIcon: LoadIconW(null_mut(), IDI_APPLICATION),
+            hIcon: icon(SM_CXICON),
+            hIconSm: icon(SM_CXSMICON),
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
             lpszClassName: class_name.as_ptr(),
             ..zeroed()
