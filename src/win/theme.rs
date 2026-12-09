@@ -167,6 +167,31 @@ pub unsafe fn style_tooltip(hwnd: HWND) {
     SetWindowTheme(hwnd, if DARK.get() { w!("DarkMode_Explorer") } else { null_mut() }, null_mut());
 }
 
+/// Cores dos grupos de abas: nome, tom no tema claro e no escuro. O banco guarda o índice,
+/// então cores novas só entram no fim.
+pub const GROUP_COLORS: [(&str, COLORREF, COLORREF); 8] = [
+    ("Cinza", 0x68635F, 0xE0DCDA),
+    ("Azul", 0xE8731A, 0xF8B48A),
+    ("Vermelho", 0x2530D9, 0x828BF2),
+    ("Amarelo", 0x00A0E8, 0x63D6FD),
+    ("Verde", 0x388018, 0x95C981),
+    ("Rosa", 0x8418D0, 0xCB8BFF),
+    ("Roxo", 0xF442A1, 0xFBAED7),
+    ("Ciano", 0x837B00, 0xECD978),
+];
+
+/// Cor do grupo no tema atual. Um índice desconhecido (de uma versão mais nova) vira cinza.
+pub fn group_color(index: usize) -> COLORREF {
+    let (_, light, dark) = GROUP_COLORS.get(index).copied().unwrap_or(GROUP_COLORS[0]);
+    if DARK.get() { dark } else { light }
+}
+
+/// Texto legível sobre um fundo da cor dada: preto nas cores claras, branco nas escuras.
+pub fn text_over(color: COLORREF) -> COLORREF {
+    let (r, g, b) = (color & 0xFF, (color >> 8) & 0xFF, (color >> 16) & 0xFF);
+    if r * 299 + g * 587 + b * 114 > 150_000 { 0x242120 } else { 0xFFFFFF }
+}
+
 pub unsafe fn markdown_palette() -> Palette {
     let text = colors().text;
     if DARK.get() {

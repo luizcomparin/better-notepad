@@ -4,7 +4,7 @@ use super::editor::Font;
 use super::tabs;
 use super::theme::{self, Theme};
 use super::{wide, Ui, FONT, WRAPPED, ZOOM};
-use crate::store::{Arrangement, SavedTab, Store};
+use crate::store::{Arrangement, SavedGroup, SavedTab, Store};
 use std::cell::{Cell, RefCell};
 use std::ffi::{OsStr, OsString};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -91,8 +91,15 @@ pub fn first_tab_id() -> i64 {
     WINDOW.get() << 20
 }
 
-pub fn saved_tabs() -> Result<Vec<SavedTab>, String> {
-    STORE.with_borrow(|store| store.as_ref().map_or(Ok(Vec::new()), |s| s.tabs(WINDOW.get()).map_err(|e| e.to_string())))
+/// Abas e grupos desta janela, como estavam no banco.
+pub fn saved_tabs() -> Result<(Vec<SavedTab>, Vec<SavedGroup>), String> {
+    STORE.with_borrow(|store| {
+        let Some(store) = store else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+        let window = WINDOW.get();
+        Ok((store.tabs(window).map_err(|e| e.to_string())?, store.groups(window).map_err(|e| e.to_string())?))
+    })
 }
 
 pub fn others_alive() -> bool {

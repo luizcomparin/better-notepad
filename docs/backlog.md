@@ -23,6 +23,7 @@ Implementado, mas nunca testado no app real:
 - Monitores com escalas diferentes e modo de alto contraste.
 - Markdown: menu do botão direito no "+" com o mouse de verdade; Ctrl+B, Ctrl+I, Ctrl+U e Ctrl+K pelo teclado, dicas e destaque dos botões da barra ao passar o mouse; clique de verdade no ícone da aba, Ctrl+Shift+V pelo teclado, link abrindo no navegador e arrastar arquivo sobre a visão formatada. Testados só por comandos enviados ao app; o clique em link para outro `.md` foi testado.
 - Desligar o Windows com o app aberto.
+- Grupos de abas: arrastar com o mouse de verdade (testado com mensagens enviadas ao app, inclusive soltar na pílula e arrastar o grupo) e os menus abertos com o mouse (testados pelo teclado). Recolher, expandir, cores, diálogo de nome, Ctrl+Tab e a gravação no banco foram vistos funcionando.
 
 ## Limitações conhecidas
 
@@ -50,6 +51,11 @@ Implementado, mas nunca testado no app real:
   - Age só na seleção principal; com vários cursores, os outros são descartados.
   - Não há tamanho de letra, fonte, cor nem alinhamento: o Markdown não tem.
   - Em janelas estreitas, os botões da direita ficam escondidos atrás do "Visualizar".
+- **Grupos de abas:**
+  - Não há atalhos de teclado para eles (decisão do usuário).
+  - O diálogo de nome fica claro no tema escuro, como os outros.
+  - A única aba de um grupo não sai dele por arrasto, só pelo menu.
+  - O contorno arredondado é desenhado por GDI, sem suavização.
 - **Cores do Markdown no editor:** títulos sublinhados com `===` ou `---` não são coloridos (só a linha de baixo), nem blocos de código feitos só com recuo.
 
 ## Ideias

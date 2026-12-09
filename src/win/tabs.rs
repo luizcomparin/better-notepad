@@ -1,16 +1,18 @@
 //! Abas: cada uma tem seu editor, criado só quando ela é aberta pela primeira vez.
+//! Abas podem ser reunidas em grupos com nome e cor, que se recolhem numa pílula.
 
 use super::drop;
 use super::editor::{self, Range};
 use super::highlight;
 use super::preview;
+use super::prompt;
 use super::session;
 use super::theme;
 use super::{confirm_discard, layout, message, scale, send, update_title, wide, Ui, WRAPPED};
 use crate::document::{self, Format, Stamp};
 use crate::markdown;
 use crate::scintilla::{SCI_DOCLINEFROMVISIBLE, SCI_GETFIRSTVISIBLELINE, SCI_GETLINECOUNT};
-use crate::store::{Arrangement, Place, SavedTab};
+use crate::store::{Arrangement, Place, SavedGroup, SavedTab};
 use std::cell::{Cell, RefCell};
 use std::io;
 use std::mem::zeroed;
@@ -44,6 +46,18 @@ pub struct Tab {
     pub preview: bool,
     /// Aba sem arquivo criada como Markdown ("Novo arquivo .md"). Com arquivo, vale a extensão.
     markdown: bool,
+    /// Grupo a que pertence. As abas de um grupo ficam sempre juntas na lista (`rearrange`).
+    group: Option<i64>,
+}
+
+/// Grupo de abas. A ordem dos grupos é a das abas deles.
+struct Group {
+    id: i64,
+    name: String,
+    /// Índice em `theme::GROUP_COLORS`.
+    color: usize,
+    /// Mostrado como uma pílula, sem as abas.
+    collapsed: bool,
 }
 
 /// Situação do arquivo no disco em relação ao que a aba leu ou gravou.
@@ -80,6 +94,12 @@ thread_local! {
     static LAST_FRAME: Cell<Option<Instant>> = const { Cell::new(None) };
     static DRAG: Cell<Drag> = const { Cell::new(Drag::Nothing) };
     static DRAG_X: Cell<i32> = const { Cell::new(0) };
+    /// Onde o botão foi apertado, e se o mouse já se afastou de lá: aí não é mais um clique.
+    static DRAG_START: Cell<i32> = const { Cell::new(0) };
+    static MOVED: Cell<bool> = const { Cell::new(false) };
+    static GROUPS: RefCell<Vec<Group>> = const { RefCell::new(Vec::new()) };
+    /// Grupo recolhido sob a aba arrastada: soltá-la ali a põe no grupo.
+    static HOVER: Cell<Option<i64>> = const { Cell::new(None) };
 }
 
 impl Tab {
@@ -97,6 +117,7 @@ impl Tab {
             reloaded: 0,
             preview: false,
             markdown: false,
+            group: None,
         }
     }
 
@@ -111,6 +132,7 @@ impl Tab {
             title: saved.content.as_deref().map_or_else(String::new, title_of),
             preview: saved.preview,
             markdown: saved.markdown,
+            group: saved.group,
             pending: Some(saved),
             ..Tab::new()
         }
@@ -182,6 +204,61 @@ pub fn edits() -> Vec<HWND> {
 
 fn index_of(id: i64) -> Option<usize> {
     TABS.with_borrow(|tabs| tabs.iter().position(|t| t.id == id))
+}
+
+/// Grupo de cada aba, na ordem da barra.
+fn slots() -> Vec<Option<i64>> {
+    TABS.with_borrow(|tabs| tabs.iter().map(|t| t.group).collect())
+}
+
+fn is_collapsed(group: Option<i64>) -> bool {
+    group.is_some_and(|id| GROUPS.with_borrow(|groups| groups.iter().any(|g| g.id == id && g.collapsed)))
+}
+
+/// A aba está dentro de um grupo recolhido.
+fn hidden(index: usize) -> bool {
+    is_collapsed(TABS.with_borrow(|tabs| tabs.get(index).and_then(|t| t.group)))
+}
+
+/// Primeira e última aba do grupo.
+fn span(slots: &[Option<i64>], group: i64) -> Option<(usize, usize)> {
+    Some((slots.iter().position(|&g| g == Some(group))?, slots.iter().rposition(|&g| g == Some(group))?))
+}
+
+/// Ordem que junta as abas de cada grupo logo depois da primeira delas.
+fn gather(slots: &[Option<i64>]) -> Vec<usize> {
+    let mut order = Vec::with_capacity(slots.len());
+    let mut placed = vec![false; slots.len()];
+    for (index, &group) in slots.iter().enumerate() {
+        if placed[index] {
+            continue;
+        }
+        let members: Vec<usize> = match group {
+            None => vec![index],
+            Some(_) => (index..slots.len()).filter(|&other| slots[other] == group).collect(),
+        };
+        for member in members {
+            placed[member] = true;
+            order.push(member);
+        }
+    }
+    order
+}
+
+/// Muda a lista de abas mantendo a ativa, as abas de cada grupo juntas e só os grupos que têm abas.
+fn rearrange<R>(change: impl FnOnce(&mut Vec<Tab>) -> R) -> R {
+    TABS.with_borrow_mut(|tabs| {
+        let active = tabs.get(ACTIVE.get()).map(|t| t.id);
+        let result = change(tabs);
+        let order = gather(&tabs.iter().map(|t| t.group).collect::<Vec<_>>());
+        let mut taken: Vec<Option<Tab>> = tabs.drain(..).map(Some).collect();
+        tabs.extend(order.into_iter().filter_map(|index| taken[index].take()));
+        if let Some(index) = active.and_then(|id| tabs.iter().position(|t| t.id == id)) {
+            ACTIVE.set(index);
+        }
+        GROUPS.with_borrow_mut(|groups| groups.retain(|g| tabs.iter().any(|t| t.group == Some(g.id))));
+        result
+    })
 }
 
 struct Label {
@@ -289,10 +366,15 @@ unsafe fn create_editor(ui: Ui) -> HWND {
 }
 
 pub unsafe fn activate(ui: Ui, index: usize) {
-    let (id, mut edit, pending) = TABS.with_borrow_mut(|tabs| {
+    let (id, mut edit, pending, group) = TABS.with_borrow_mut(|tabs| {
         let tab = &mut tabs[index];
-        (tab.id, tab.edit, tab.pending.take())
+        (tab.id, tab.edit, tab.pending.take(), tab.group)
     });
+    // Ir para uma aba de um grupo recolhido abre o grupo.
+    let expand = is_collapsed(group);
+    if expand {
+        set_collapsed_flag(group, false);
+    }
     if edit.is_null() {
         edit = create_editor(ui);
         TABS.with_borrow_mut(|tabs| tabs[index].edit = edit);
@@ -308,6 +390,10 @@ pub unsafe fn activate(ui: Ui, index: usize) {
             }
             return;
         }
+    }
+    if expand {
+        layout(ui);
+        session::schedule(ui, 0);
     }
     reveal_active(ui);
     for other in edits() {
@@ -513,24 +599,31 @@ unsafe fn remove(ui: Ui, index: usize) {
         editor::forget(tab.edit);
         DestroyWindow(tab.edit);
     }
+    // Um grupo que ficou sem abas deixa de existir.
+    rearrange(|_| ());
     layout(ui);
     session::persist(ui);
 }
 
 /// Fecha a aba, oferecendo salvar. Fechar a última fecha a janela.
 pub unsafe fn close(ui: Ui, index: usize) {
-    let labels = labels();
-    if labels[index].modified {
+    let last = TABS.with_borrow(Vec::len) == 1;
+    if close_tab(ui, index) && last {
+        send(ui.main, WM_CLOSE, 0, 0);
+    }
+}
+
+/// Fecha a aba, oferecendo salvar. `false` se o usuário cancelar. Sem abas, abre uma vazia.
+unsafe fn close_tab(ui: Ui, index: usize) -> bool {
+    if labels()[index].modified {
         activate(ui, index);
         if !confirm_discard(ui) {
-            return;
+            return false;
         }
     }
     remember_closed(index);
     remove(ui, index);
-    if labels.len() == 1 {
-        send(ui.main, WM_CLOSE, 0, 0);
-    }
+    true
 }
 
 /// Guarda a aba para Ctrl+Shift+T, com o texto que o usuário escolheu não salvar.
@@ -538,6 +631,7 @@ unsafe fn remember_closed(index: usize) {
     let (edit, saved) = TABS.with_borrow(|tabs| (tabs[index].edit, saved_tab(&tabs[index])));
     let pending = TABS.with_borrow(|tabs| tabs[index].pending.clone());
     let mut tab = pending.unwrap_or(saved);
+    tab.group = TABS.with_borrow(|tabs| tabs[index].group);
     if !edit.is_null() {
         tab.caret = editor::selection(edit).start as i32;
         if editor::is_modified(edit) && editor::length(edit) > 0 {
@@ -570,14 +664,15 @@ pub unsafe fn reopen_closed(ui: Ui) {
         }
     }
     tab.id = new_id();
+    // Volta para o grupo, se ele ainda existir.
+    if tab.group.is_some_and(|id| GROUPS.with_borrow(|groups| groups.iter().all(|g| g.id != id))) {
+        tab.group = None;
+    }
+    let id = tab.id;
     let mut restored = Tab::from_saved(tab);
     restored.dirty = true;
-    let index = TABS.with_borrow_mut(|tabs| {
-        let index = index.min(tabs.len());
-        tabs.insert(index, restored);
-        index
-    });
-    activate(ui, index);
+    rearrange(|tabs| tabs.insert(index.min(tabs.len()), restored));
+    activate(ui, index_of(id).unwrap_or(0));
     session::schedule(ui, 0);
 }
 
@@ -585,9 +680,12 @@ pub unsafe fn close_active(ui: Ui) {
     close(ui, ACTIVE.get());
 }
 
+/// Próxima aba ou anterior, pulando as de grupos recolhidos.
 pub unsafe fn cycle(ui: Ui, forward: bool) {
-    let count = TABS.with_borrow(Vec::len);
-    activate(ui, (ACTIVE.get() + if forward { 1 } else { count - 1 }) % count);
+    let (count, active) = (TABS.with_borrow(Vec::len), ACTIVE.get());
+    let step = |k: usize| if forward { (active + k) % count } else { (active + count - k) % count };
+    let next = (1..count).map(step).find(|&index| !hidden(index)).unwrap_or(step(1));
+    activate(ui, next);
 }
 
 /// Pergunta sobre cada aba não salva. `false` se o usuário cancelar.
@@ -605,13 +703,21 @@ pub unsafe fn confirm_all(ui: Ui) -> bool {
 
 // ---------- Sessão ----------
 
-/// Carrega a lista de abas do banco, sem abrir nenhuma. Devolve a que estava ativa.
-pub fn load_saved(saved: Vec<SavedTab>) -> Option<usize> {
+/// Carrega abas e grupos do banco, sem abrir nenhuma aba. Devolve a que estava ativa.
+pub fn load_saved((saved, groups): (Vec<SavedTab>, Vec<SavedGroup>)) -> Option<usize> {
     // Abas vazias não valem a pena trazer de volta.
     let saved: Vec<_> = saved.into_iter().filter(|s| s.path.is_some() || s.content.is_some()).collect();
-    let active = saved.iter().rposition(|s| s.active).or(saved.len().checked_sub(1));
+    let active = saved.iter().rposition(|s| s.active).or(saved.len().checked_sub(1)).map(|i| saved[i].id);
+    let ids: Vec<i64> = groups.iter().map(|g| g.id).collect();
+    GROUPS.set(groups.into_iter().map(|g| Group { id: g.id, name: g.name, color: g.color, collapsed: g.collapsed }).collect());
     TABS.set(saved.into_iter().map(Tab::from_saved).collect());
-    active
+    rearrange(|tabs| {
+        // Aba de um grupo que não existe mais fica solta.
+        for tab in tabs.iter_mut().filter(|t| t.group.is_some_and(|g| !ids.contains(&g))) {
+            tab.group = None;
+        }
+    });
+    active.and_then(index_of)
 }
 
 /// Dados da aba sem o texto, que só o editor tem.
@@ -626,6 +732,7 @@ fn saved_tab(tab: &Tab) -> SavedTab {
         active: false,
         preview: tab.preview,
         markdown: tab.markdown,
+        group: tab.group,
     }
 }
 
@@ -634,13 +741,17 @@ pub unsafe fn snapshot() -> (Vec<SavedTab>, Arrangement) {
     let tabs: Vec<(HWND, bool, SavedTab)> =
         TABS.with_borrow(|tabs| tabs.iter().map(|t| (t.edit, t.dirty, saved_tab(t))).collect());
     let active = TABS.with_borrow(|tabs| tabs.get(ACTIVE.get()).map_or(0, |t| t.id));
-    let mut arrangement = Arrangement { tabs: Vec::new(), active };
+    let groups = GROUPS.with_borrow(|groups| {
+        let saved = |g: &Group| SavedGroup { id: g.id, name: g.name.clone(), color: g.color, collapsed: g.collapsed };
+        groups.iter().map(saved).collect()
+    });
+    let mut arrangement = Arrangement { tabs: Vec::new(), groups, active };
     let mut changed = Vec::new();
     for (edit, dirty, mut tab) in tabs {
         if !edit.is_null() {
             tab.caret = editor::selection(edit).start as i32;
         }
-        arrangement.tabs.push(Place { id: tab.id, caret: tab.caret, preview: tab.preview });
+        arrangement.tabs.push(Place { id: tab.id, caret: tab.caret, preview: tab.preview, group: tab.group });
         if dirty && !edit.is_null() {
             if editor::is_modified(edit) {
                 tab.content = Some(editor::get_text(edit));
@@ -655,6 +766,213 @@ pub fn mark_persisted() {
     TABS.with_borrow_mut(|tabs| tabs.iter_mut().for_each(|tab| tab.dirty = false));
 }
 
+// ---------- Grupos ----------
+
+fn set_collapsed_flag(group: Option<i64>, collapsed: bool) {
+    GROUPS.with_borrow_mut(|groups| groups.iter_mut().filter(|g| Some(g.id) == group).for_each(|g| g.collapsed = collapsed));
+}
+
+/// Aba visível mais perto da indicada, primeiro à direita.
+fn nearest_visible(index: usize) -> Option<usize> {
+    let count = TABS.with_borrow(Vec::len);
+    (1..count).flat_map(|k| [index.checked_add(k), index.checked_sub(k)]).flatten().filter(|&i| i < count).find(|&i| !hidden(i))
+}
+
+/// Depois de mudar grupos: a aba ativa não pode ficar escondida, a barra muda de tamanho e vai para o banco.
+unsafe fn regrouped(ui: Ui) {
+    if hidden(ACTIVE.get()) {
+        if let Some(index) = nearest_visible(ACTIVE.get()) {
+            activate(ui, index);
+        }
+    }
+    layout(ui);
+    reveal_active(ui);
+    session::schedule(ui, 0);
+}
+
+unsafe fn set_collapsed(ui: Ui, group: i64, collapsed: bool) {
+    set_collapsed_flag(Some(group), collapsed);
+    regrouped(ui);
+}
+
+/// Cor ainda não usada por nenhum grupo; com todas em uso, recomeça.
+fn free_color() -> usize {
+    let used: Vec<usize> = GROUPS.with_borrow(|groups| groups.iter().map(|g| g.color).collect());
+    (0..theme::GROUP_COLORS.len()).find(|c| !used.contains(c)).unwrap_or(used.len() % theme::GROUP_COLORS.len())
+}
+
+/// Pede o nome e cria um grupo com a aba.
+unsafe fn new_group(ui: Ui, tab: i64) {
+    let Some(name) = prompt::ask_text(ui, "Novo grupo", "Nome do grupo:", "") else {
+        return;
+    };
+    let id = new_id();
+    let color = free_color();
+    GROUPS.with_borrow_mut(|groups| groups.push(Group { id, name, color, collapsed: false }));
+    move_tab(ui, tab, Some(id));
+}
+
+/// Põe a aba no fim de um grupo, ou a tira do grupo, deixando-a logo depois dele.
+unsafe fn move_tab(ui: Ui, tab: i64, group: Option<i64>) {
+    rearrange(|tabs| {
+        let Some(from) = tabs.iter().position(|t| t.id == tab) else {
+            return;
+        };
+        let mut moving = tabs.remove(from);
+        let anchor = group.or(moving.group);
+        moving.group = group;
+        let at = anchor.and_then(|g| tabs.iter().rposition(|t| t.group == Some(g))).map_or(from, |last| last + 1);
+        tabs.insert(at, moving);
+    });
+    regrouped(ui);
+}
+
+unsafe fn rename_group(ui: Ui, group: i64) {
+    let current = GROUPS.with_borrow(|groups| groups.iter().find(|g| g.id == group).map(|g| g.name.clone()));
+    let Some(current) = current else {
+        return;
+    };
+    if let Some(name) = prompt::ask_text(ui, "Renomear grupo", "Nome do grupo:", &current) {
+        GROUPS.with_borrow_mut(|groups| groups.iter_mut().filter(|g| g.id == group).for_each(|g| g.name = name.clone()));
+        regrouped(ui);
+    }
+}
+
+unsafe fn set_color(ui: Ui, group: i64, color: usize) {
+    GROUPS.with_borrow_mut(|groups| groups.iter_mut().filter(|g| g.id == group).for_each(|g| g.color = color));
+    regrouped(ui);
+}
+
+/// Desfaz o grupo; as abas ficam, soltas.
+unsafe fn ungroup(ui: Ui, group: i64) {
+    rearrange(|tabs| tabs.iter_mut().filter(|t| t.group == Some(group)).for_each(|t| t.group = None));
+    regrouped(ui);
+}
+
+/// Aba nova, vazia, no fim do grupo.
+unsafe fn open_in_group(ui: Ui, group: i64) {
+    let tab = Tab { group: Some(group), ..Tab::new() };
+    let id = tab.id;
+    rearrange(|tabs| {
+        let at = tabs.iter().rposition(|t| t.group == Some(group)).map_or(tabs.len(), |last| last + 1);
+        tabs.insert(at, tab);
+    });
+    activate(ui, index_of(id).unwrap_or(0));
+    layout(ui);
+    session::schedule(ui, 0);
+}
+
+/// Fecha as abas do grupo, perguntando sobre as não salvas. Para no primeiro "Cancelar".
+unsafe fn close_group(ui: Ui, group: i64) {
+    let ids: Vec<i64> = TABS.with_borrow(|tabs| tabs.iter().filter(|t| t.group == Some(group)).map(|t| t.id).collect());
+    for id in ids {
+        if let Some(index) = index_of(id) {
+            if !close_tab(ui, index) {
+                return;
+            }
+        }
+    }
+}
+
+/// Texto da pílula de um grupo recolhido.
+fn pill_label(name: &str, count: usize) -> String {
+    match (name.is_empty(), count) {
+        (true, 1) => "1 aba".to_owned(),
+        (true, _) => format!("{count} abas"),
+        (false, _) => format!("{name} ({count})"),
+    }
+}
+
+/// Nome do grupo num menu: "&" é o sublinhado das teclas de acesso.
+fn menu_label(name: &str) -> Vec<u16> {
+    wide(&if name.is_empty() { "(sem nome)".to_owned() } else { name.replace('&', "&&") })
+}
+
+/// Mostra o menu sob o mouse e devolve o item escolhido (0 se nenhum).
+unsafe fn popup(ui: Ui, menu: HMENU, x: i32, y: i32) -> usize {
+    let mut point = POINT { x, y };
+    ClientToScreen(ui.main, &mut point);
+    let chosen = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD, point.x, point.y, 0, ui.main, null());
+    DestroyMenu(menu);
+    chosen as usize
+}
+
+/// Botão direito numa aba.
+unsafe fn tab_menu(ui: Ui, index: usize, x: i32, y: i32) {
+    const NEW_GROUP: usize = 1;
+    const LEAVE_GROUP: usize = 2;
+    const CLOSE: usize = 3;
+    const MOVE_TO: usize = 100; // + índice em `others`
+    let (id, group) = TABS.with_borrow(|tabs| (tabs[index].id, tabs[index].group));
+    let others: Vec<(i64, String)> =
+        GROUPS.with_borrow(|groups| groups.iter().filter(|g| Some(g.id) != group).map(|g| (g.id, g.name.clone())).collect());
+    let menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING, NEW_GROUP, w!("Novo grupo com esta aba..."));
+    if !others.is_empty() {
+        let submenu = CreatePopupMenu();
+        for (i, (_, name)) in others.iter().enumerate() {
+            AppendMenuW(submenu, MF_STRING, MOVE_TO + i, menu_label(name).as_ptr());
+        }
+        AppendMenuW(menu, MF_POPUP, submenu as usize, w!("Mover para o grupo"));
+    }
+    if group.is_some() {
+        AppendMenuW(menu, MF_STRING, LEAVE_GROUP, w!("Tirar do grupo"));
+    }
+    AppendMenuW(menu, MF_SEPARATOR, 0, null());
+    AppendMenuW(menu, MF_STRING, CLOSE, w!("Fechar aba"));
+    match popup(ui, menu, x, y) {
+        NEW_GROUP => new_group(ui, id),
+        LEAVE_GROUP => move_tab(ui, id, None),
+        CLOSE => {
+            if let Some(index) = index_of(id) {
+                close(ui, index);
+            }
+        }
+        chosen if chosen >= MOVE_TO => {
+            if let Some(&(group, _)) = others.get(chosen - MOVE_TO) {
+                move_tab(ui, id, Some(group));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Botão direito no nome de um grupo ou na pílula.
+unsafe fn group_menu(ui: Ui, group: i64, x: i32, y: i32) {
+    const TOGGLE: usize = 1;
+    const RENAME: usize = 2;
+    const NEW_TAB: usize = 3;
+    const UNGROUP: usize = 4;
+    const CLOSE: usize = 5;
+    const COLOR: usize = 200; // + índice em theme::GROUP_COLORS
+    let found = GROUPS.with_borrow(|groups| groups.iter().find(|g| g.id == group).map(|g| (g.collapsed, g.color)));
+    let Some((collapsed, color)) = found else {
+        return;
+    };
+    let menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING, TOGGLE, if collapsed { w!("Expandir") } else { w!("Recolher") });
+    AppendMenuW(menu, MF_STRING, RENAME, w!("Renomear..."));
+    let colors = CreatePopupMenu();
+    for (i, (name, _, _)) in theme::GROUP_COLORS.iter().enumerate() {
+        let check = if i == color { MF_CHECKED } else { MF_UNCHECKED };
+        AppendMenuW(colors, MF_STRING | check, COLOR + i, wide(name).as_ptr());
+    }
+    AppendMenuW(menu, MF_POPUP, colors as usize, w!("Cor"));
+    AppendMenuW(menu, MF_STRING, NEW_TAB, w!("Nova aba no grupo"));
+    AppendMenuW(menu, MF_SEPARATOR, 0, null());
+    AppendMenuW(menu, MF_STRING, UNGROUP, w!("Desagrupar"));
+    AppendMenuW(menu, MF_STRING, CLOSE, w!("Fechar o grupo"));
+    match popup(ui, menu, x, y) {
+        TOGGLE => set_collapsed(ui, group, !collapsed),
+        RENAME => rename_group(ui, group),
+        NEW_TAB => open_in_group(ui, group),
+        UNGROUP => ungroup(ui, group),
+        CLOSE => close_group(ui, group),
+        chosen if (COLOR..COLOR + theme::GROUP_COLORS.len()).contains(&chosen) => set_color(ui, group, chosen - COLOR),
+        _ => {}
+    }
+}
+
 // ---------- Barra de abas ----------
 
 pub const ANIMATION_TIMER: usize = 4;
@@ -665,6 +983,9 @@ enum Drag {
     Nothing,
     /// Distância entre o mouse e a borda esquerda da aba.
     Tab(i32),
+    /// Grupo inteiro, pelo nome, pela pílula ou pela sua única aba. `grab`: distância entre o
+    /// mouse e a borda esquerda do grupo. Pelo nome ou pela pílula, soltar sem mover abre ou recolhe.
+    Group { id: i64, grab: i32, toggles: bool },
     /// Distância entre o mouse e a borda esquerda do marcador de rolagem.
     Thumb(i32),
     /// "×" da aba com este id.
@@ -674,14 +995,238 @@ enum Drag {
     NewTab,
 }
 
-/// Medidas da barra, em pixels. A faixa de rolagem só existe quando as abas não cabem.
+/// Coisa clicável na linha das abas.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    /// Aba com este índice.
+    Tab(usize),
+    /// Grupo recolhido.
+    Pill(i64),
+}
+
+/// Posição horizontal na barra, sem a rolagem.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Item {
+    kind: Kind,
+    left: i32,
+    width: i32,
+}
+
+impl Item {
+    fn right(&self) -> i32 {
+        self.left + self.width
+    }
+
+    fn middle(&self) -> i32 {
+        self.left + self.width / 2
+    }
+
+    fn contains(&self, x: i32) -> bool {
+        (self.left..self.right()).contains(&x)
+    }
+}
+
+/// Contorno de um grupo expandido, que engloba o nome, em cima, e as abas.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Frame {
+    group: i64,
+    left: i32,
+    right: i32,
+}
+
+/// Medidas fixas, em pixels: largura mínima e máxima das abas, espaço em volta de cada grupo
+/// e entre o contorno e as abas.
 #[derive(Clone, Copy)]
+struct Sizes {
+    min: i32,
+    max: i32,
+    margin: i32,
+    pad: i32,
+}
+
+/// Onde fica cada coisa da barra.
+#[derive(Debug, Default)]
+struct Bar {
+    /// Largura de cada aba.
+    width: i32,
+    items: Vec<Item>,
+    frames: Vec<Frame>,
+    total: i32,
+}
+
+impl Bar {
+    fn item(&self, kind: Kind) -> Option<Item> {
+        self.items.iter().copied().find(|i| i.kind == kind)
+    }
+
+    fn at(&self, x: i32) -> Option<Item> {
+        self.items.iter().copied().find(|i| i.contains(x))
+    }
+
+    fn pill_at(&self, x: i32) -> Option<i64> {
+        match self.at(x)?.kind {
+            Kind::Pill(group) => Some(group),
+            Kind::Tab(_) => None,
+        }
+    }
+
+    fn frame(&self, group: i64) -> Option<Frame> {
+        self.frames.iter().copied().find(|f| f.group == group)
+    }
+
+    fn frame_at(&self, x: i32) -> Option<Frame> {
+        self.frames.iter().copied().find(|f| (f.left..f.right).contains(&x))
+    }
+
+    /// Começo e fim do grupo: o contorno, se expandido, ou a pílula.
+    fn unit(&self, group: i64) -> Option<(i32, i32)> {
+        self.frame(group).map(|f| (f.left, f.right)).or_else(|| self.item(Kind::Pill(group)).map(|i| (i.left, i.right())))
+    }
+}
+
+/// Abas soltas, uma por bloco, e grupos inteiros, com os índices das abas de cada um.
+fn blocks(slots: &[Option<i64>]) -> Vec<(Option<i64>, std::ops::Range<usize>)> {
+    let mut blocks = Vec::new();
+    let mut start = 0;
+    while start < slots.len() {
+        let group = slots[start];
+        let mut end = start + 1;
+        if group.is_some() {
+            while end < slots.len() && slots[end] == group {
+                end += 1;
+            }
+        }
+        blocks.push((group, start..end));
+        start = end;
+    }
+    blocks
+}
+
+/// Monta a barra. `pill` dá a largura da pílula dos grupos recolhidos, e `None` nos outros.
+/// As abas encolhem até `sizes.min`; depois disso a barra rola.
+fn arrange(slots: &[Option<i64>], pill: impl Fn(i64) -> Option<i32>, view: i32, sizes: Sizes) -> Bar {
+    let Sizes { min, max, margin, pad } = sizes;
+    let blocks = blocks(slots);
+    let (mut tabs, mut fixed) = (0, 0);
+    for (group, range) in &blocks {
+        match group.map(&pill) {
+            None => tabs += 1,
+            Some(Some(width)) => fixed += width + 2 * margin,
+            Some(None) => {
+                tabs += range.len() as i32;
+                fixed += 2 * (margin + pad);
+            }
+        }
+    }
+    let width = ((view - fixed) / tabs.max(1)).clamp(min, max);
+    let mut bar = Bar { width, ..Bar::default() };
+    let mut x = 0;
+    for (group, range) in blocks {
+        let Some(group) = group else {
+            bar.items.push(Item { kind: Kind::Tab(range.start), left: x, width });
+            x += width;
+            continue;
+        };
+        x += margin;
+        if let Some(pill) = pill(group) {
+            bar.items.push(Item { kind: Kind::Pill(group), left: x, width: pill });
+            x += pill;
+        } else {
+            let left = x;
+            x += pad;
+            for index in range {
+                bar.items.push(Item { kind: Kind::Tab(index), left: x, width });
+                x += width;
+            }
+            x += pad;
+            bar.frames.push(Frame { group, left, right: x });
+        }
+        x += margin;
+    }
+    bar.total = x;
+    bar
+}
+
+/// Um passo da aba arrastada, cuja borda esquerda o mouse pôs em `left`: para qual índice ela vai e
+/// em que grupo fica. Troca com a vizinha quando a borda da frente passa do meio dela. Pelo centro da
+/// aba: sai do grupo ao cruzar o contorno, entra num grupo ao chegar no contorno dele e passa por um
+/// grupo recolhido depois do meio da pílula (antes disso, está sobre ela).
+fn tab_step(bar: &Bar, slots: &[Option<i64>], dragged: usize, left: i32) -> Option<(usize, Option<i64>)> {
+    let position = bar.items.iter().position(|i| i.kind == Kind::Tab(dragged))?;
+    let me = bar.items[position];
+    let group = slots[dragged];
+    let (center, right) = (left + me.width / 2, left + me.width);
+    if left > me.left {
+        if let Some(g) = group {
+            if span(slots, g)?.1 == dragged {
+                return (center >= bar.frame(g)?.right).then_some((dragged, None));
+            }
+        }
+        let next = bar.items.get(position + 1)?;
+        match next.kind {
+            Kind::Tab(other) if slots[other] == group => (right > next.middle()).then_some((other, group)),
+            Kind::Tab(other) => {
+                let joined = slots[other]?;
+                (center >= bar.frame(joined)?.left).then_some((other - 1, Some(joined)))
+            }
+            Kind::Pill(pill) => (center > next.middle()).then_some((span(slots, pill)?.1, None)),
+        }
+    } else if left < me.left {
+        if let Some(g) = group {
+            if span(slots, g)?.0 == dragged {
+                return (center < bar.frame(g)?.left).then_some((dragged, None));
+            }
+        }
+        let previous = bar.items.get(position.checked_sub(1)?)?;
+        match previous.kind {
+            Kind::Tab(other) if slots[other] == group => (left < previous.middle()).then_some((other, group)),
+            Kind::Tab(other) => {
+                let joined = slots[other]?;
+                (center < bar.frame(joined)?.right).then_some((other + 1, Some(joined)))
+            }
+            Kind::Pill(pill) => (center < previous.middle()).then_some((span(slots, pill)?.0, None)),
+        }
+    } else {
+        None
+    }
+}
+
+/// Um passo do grupo arrastado, cuja borda esquerda o mouse pôs em `left`: o novo índice da primeira
+/// aba dele. Passa pela vizinha (aba solta, grupo ou pílula) quando a borda da frente chega ao meio dela.
+fn group_step(bar: &Bar, slots: &[Option<i64>], group: i64, left: i32) -> Option<usize> {
+    let (first, last) = span(slots, group)?;
+    let (start, end) = bar.unit(group)?;
+    let right = left + end - start;
+    // Começo, fim e abas da vizinha que contém a aba `index`.
+    let neighbor = |index: usize| -> Option<(i32, i32, usize, usize)> {
+        match *slots.get(index)? {
+            None => bar.item(Kind::Tab(index)).map(|i| (i.left, i.right(), index, index)),
+            Some(other) => {
+                let (start, end) = bar.unit(other)?;
+                let (from, to) = span(slots, other)?;
+                Some((start, end, from, to))
+            }
+        }
+    };
+    if left > start {
+        let (other_start, other_end, _, to) = neighbor(last + 1)?;
+        (right > (other_start + other_end) / 2).then_some(to - (last - first))
+    } else if left < start {
+        let (other_start, other_end, from, _) = neighbor(first.checked_sub(1)?)?;
+        (left < (other_start + other_end) / 2).then_some(from)
+    } else {
+        None
+    }
+}
+
+/// Medidas da barra, em pixels: uma linha para os nomes dos grupos (só quando há grupos), uma para
+/// as abas e, só quando elas não cabem, a faixa de rolagem.
 struct Strip {
+    header_height: i32,
     tabs_height: i32,
     lane_height: i32,
-    /// Largura de cada aba, de todas juntas e do espaço visível para elas.
-    width: i32,
-    total: i32,
+    bar: Bar,
+    /// Largura do espaço visível para as abas.
     view: i32,
     /// Botões "+" e "×".
     button: i32,
@@ -690,19 +1235,31 @@ struct Strip {
 }
 
 impl Strip {
-    fn max_scroll(&self) -> f32 {
-        (self.total - self.view).max(0) as f32
+    fn height(&self) -> i32 {
+        self.header_height + self.tabs_height + self.lane_height
     }
 
-    /// Rolagem mais próxima de `scroll` que mostra a aba inteira.
-    fn revealing(&self, index: usize, scroll: f32) -> f32 {
-        let left = index as i32 * self.width;
-        scroll.max((left + self.width - self.view) as f32).min(left as f32).clamp(0.0, self.max_scroll())
+    /// Começo e fim da linha das abas.
+    fn row(&self) -> (i32, i32) {
+        (self.header_height, self.header_height + self.tabs_height)
+    }
+
+    fn max_scroll(&self) -> f32 {
+        (self.bar.total - self.view).max(0) as f32
+    }
+
+    /// Rolagem mais próxima de `scroll` que mostra a aba inteira (ou a pílula do grupo dela).
+    fn revealing(&self, index: usize, slots: &[Option<i64>], scroll: f32) -> f32 {
+        let pill = slots.get(index).copied().flatten().and_then(|g| self.bar.item(Kind::Pill(g)));
+        let Some(item) = self.bar.item(Kind::Tab(index)).or(pill) else {
+            return scroll.clamp(0.0, self.max_scroll());
+        };
+        scroll.max((item.right() - self.view) as f32).min(item.left as f32).clamp(0.0, self.max_scroll())
     }
 
     /// Posição e largura do marcador de rolagem.
     fn thumb(&self, scroll: f32) -> (i32, i32) {
-        let length = (self.right * self.view / self.total.max(1)).clamp(self.button.min(self.right), self.right);
+        let length = (self.right * self.view / self.bar.total.max(1)).clamp(self.button.min(self.right), self.right);
         let room = (self.right - length) as f32;
         ((scroll / self.max_scroll().max(1.0) * room).round() as i32, length)
     }
@@ -714,27 +1271,51 @@ impl Strip {
     }
 }
 
-/// As abas encolhem até `min`; depois disso a barra rola.
-fn tab_width(count: usize, view: i32, min: i32, max: i32) -> i32 {
-    (view / count.max(1) as i32).clamp(min, max)
-}
-
 /// Aproxima `current` de `target`, rápido no começo e devagar no fim.
 fn approach(current: f32, target: f32, seconds: f32) -> f32 {
     let next = target + (current - target) * (-seconds / 0.06).exp();
     if (next - target).abs() < 0.5 { target } else { next }
 }
 
+/// Largura das pílulas, medida com a fonte da barra.
+unsafe fn pill_widths(ui: Ui, slots: &[Option<i64>]) -> Vec<(i64, i32)> {
+    let pills: Vec<(i64, String)> = GROUPS.with_borrow(|groups| {
+        let count = |id| slots.iter().filter(|&&g| g == Some(id)).count();
+        groups.iter().filter(|g| g.collapsed).map(|g| (g.id, pill_label(&g.name, count(g.id)))).collect()
+    });
+    if pills.is_empty() {
+        return Vec::new();
+    }
+    let dc = GetDC(ui.main);
+    let font = super::status_font(ui);
+    let old = SelectObject(dc, font);
+    let widths = pills
+        .into_iter()
+        .map(|(id, label)| {
+            let units: Vec<u16> = label.encode_utf16().collect();
+            let mut size: SIZE = zeroed();
+            GetTextExtentPoint32W(dc, units.as_ptr(), units.len() as i32, &mut size);
+            (id, (size.cx + scale(ui, 24)).clamp(scale(ui, 48), scale(ui, 220)))
+        })
+        .collect();
+    SelectObject(dc, old);
+    DeleteObject(font);
+    ReleaseDC(ui.main, dc);
+    widths
+}
+
 unsafe fn strip(ui: Ui) -> Strip {
     let mut client: RECT = zeroed();
     GetClientRect(ui.main, &mut client);
-    let count = TABS.with_borrow(Vec::len);
+    let slots = slots();
+    let pills = pill_widths(ui, &slots);
     let button = scale(ui, 32);
     let view = (client.right - button).max(1);
-    let width = tab_width(count, view, scale(ui, 90), scale(ui, 200));
-    let total = count as i32 * width;
-    let lane_height = if total > view { scale(ui, 10) } else { 0 };
-    let strip = Strip { tabs_height: scale(ui, 32), lane_height, width, total, view, button, right: client.right };
+    let sizes = Sizes { min: scale(ui, 90), max: scale(ui, 200), margin: scale(ui, 4), pad: scale(ui, 3) };
+    let bar = arrange(&slots, |g| pills.iter().find(|p| p.0 == g).map(|p| p.1), view, sizes);
+    let header_height = if slots.iter().any(Option::is_some) { scale(ui, 18) } else { 0 };
+    let lane_height = if bar.total > view { scale(ui, 10) } else { 0 };
+    let strip = Strip { header_height, tabs_height: scale(ui, 32), lane_height, bar, view, button, right: client.right };
     // Fechar abas ou alargar a janela pode deixar a rolagem além do fim.
     SCROLL.set(SCROLL.get().clamp(0.0, strip.max_scroll()));
     TARGET.set(TARGET.get().clamp(0.0, strip.max_scroll()));
@@ -742,12 +1323,11 @@ unsafe fn strip(ui: Ui) -> Strip {
 }
 
 pub unsafe fn strip_height(ui: Ui) -> i32 {
-    let strip = strip(ui);
-    strip.tabs_height + strip.lane_height
+    strip(ui).height()
 }
 
 unsafe fn redraw(ui: Ui, strip: &Strip) {
-    let rect = RECT { left: 0, top: 0, right: strip.right, bottom: strip.tabs_height + strip.lane_height };
+    let rect = RECT { left: 0, top: 0, right: strip.right, bottom: strip.height() };
     InvalidateRect(ui.main, &rect, 0);
 }
 
@@ -778,19 +1358,24 @@ unsafe fn start_animation(ui: Ui) {
     }
 }
 
+/// Uma aba ou um grupo está sendo arrastado.
+fn dragging() -> bool {
+    matches!(DRAG.get(), Drag::Tab(_) | Drag::Group { .. })
+}
+
 /// Um quadro da rolagem.
 pub unsafe fn animate(ui: Ui) {
     let now = Instant::now();
     let seconds = LAST_FRAME.replace(Some(now)).map_or(0.0, |last| (now - last).as_secs_f32()).min(0.1);
     let strip = strip(ui);
-    let dragging = matches!(DRAG.get(), Drag::Tab(_));
+    let dragging = dragging();
     if dragging {
         // Segurar a aba perto da borda continua rolando.
         let (x, edge) = (DRAG_X.get(), strip.button / 2);
         let direction = (x > strip.view - edge) as i32 - (x < edge) as i32;
-        let step = direction as f32 * strip.width as f32 * 6.0 * seconds;
+        let step = direction as f32 * strip.bar.width as f32 * 6.0 * seconds;
         TARGET.set((TARGET.get() + step).clamp(0.0, strip.max_scroll()));
-        drag_tab(ui, &strip);
+        drag_tab(ui);
     }
     SCROLL.set(approach(SCROLL.get(), TARGET.get(), seconds));
     redraw(ui, &strip);
@@ -802,13 +1387,30 @@ pub unsafe fn animate(ui: Ui) {
 
 unsafe fn reveal_active(ui: Ui) {
     let strip = strip(ui);
-    scroll_to(ui, &strip, strip.revealing(ACTIVE.get(), TARGET.get()));
+    scroll_to(ui, &strip, strip.revealing(ACTIVE.get(), &slots(), TARGET.get()));
 }
 
 /// A janela mudou de tamanho: acompanha sem animar.
 pub unsafe fn resized(ui: Ui) {
     let strip = strip(ui);
-    jump_to(ui, &strip, strip.revealing(ACTIVE.get(), TARGET.get()));
+    jump_to(ui, &strip, strip.revealing(ACTIVE.get(), &slots(), TARGET.get()));
+}
+
+/// Retângulo de cantos arredondados: só o contorno, ou preenchido.
+unsafe fn rounded(dc: HDC, rect: &RECT, line: COLORREF, fill: Option<COLORREF>, radius: i32) {
+    let old_pen = SelectObject(dc, GetStockObject(DC_PEN));
+    SetDCPenColor(dc, line);
+    let brush = match fill {
+        Some(color) => {
+            SetDCBrushColor(dc, color);
+            GetStockObject(DC_BRUSH)
+        }
+        None => GetStockObject(NULL_BRUSH),
+    };
+    let old_brush = SelectObject(dc, brush);
+    RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, radius, radius);
+    SelectObject(dc, old_brush);
+    SelectObject(dc, old_pen);
 }
 
 pub unsafe fn paint(ui: Ui, dc: HDC) {
@@ -816,15 +1418,16 @@ pub unsafe fn paint(ui: Ui, dc: HDC) {
     let scroll = SCROLL.get();
     let offset = scroll.round() as i32;
     let colors = theme::colors();
-    let height = strip.tabs_height + strip.lane_height;
-    let bounds = RECT { left: 0, top: 0, right: strip.right, bottom: strip.tabs_height };
+    let height = strip.height();
+    let (top, bottom) = strip.row();
+    let bounds = RECT { left: 0, top, right: strip.right, bottom };
     // Desenha fora da tela e copia, para não piscar.
     let memory = CreateCompatibleDC(dc);
     let bitmap = CreateCompatibleBitmap(dc, strip.right.max(1), height);
     let old_bitmap = SelectObject(memory, bitmap);
     let old_font = SelectObject(memory, GetCurrentObject(dc, OBJ_FONT as u32));
     SetBkMode(memory, TRANSPARENT as i32);
-    theme::fill(memory, &RECT { bottom: height, ..bounds }, colors.bar);
+    theme::fill(memory, &RECT { top: 0, bottom: height, ..bounds }, colors.bar);
     let text = |label: &str, mut rect: RECT, color: COLORREF, align: u32| {
         SetTextColor(memory, color);
         let flags = align | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
@@ -835,42 +1438,86 @@ pub unsafe fn paint(ui: Ui, dc: HDC) {
         -scale(ui, 13), 0, 0, 0, FW_NORMAL as i32, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0, CLEARTYPE_QUALITY as u32, 0,
         w!("Segoe MDL2 Assets"),
     );
+    let labels = labels();
+    let slots = slots();
+    let groups: Vec<(i64, String, COLORREF)> =
+        GROUPS.with_borrow(|groups| groups.iter().map(|g| (g.id, g.name.clone(), theme::group_color(g.color))).collect());
+    let group = |id: i64| groups.iter().find(|g| g.0 == id);
+    let radius = scale(ui, 10);
     // Abas cortadas pela borda não podem invadir o "+".
     let saved = SaveDC(memory);
-    IntersectClipRect(memory, 0, 0, strip.view, strip.tabs_height);
-    for (index, Label { name, modified, preview }) in labels().into_iter().enumerate() {
-        let left = index as i32 * strip.width - offset;
-        let rect = RECT { left, right: left + strip.width, ..bounds };
+    IntersectClipRect(memory, 0, 0, strip.view, bottom);
+    for item in &strip.bar.items {
+        let left = item.left - offset;
+        let rect = RECT { left, right: left + item.width, ..bounds };
         if rect.right <= 0 || left >= strip.view {
             continue;
         }
-        let active = index == ACTIVE.get();
-        if active {
-            theme::fill(memory, &rect, colors.background);
+        match item.kind {
+            Kind::Tab(index) => {
+                let Label { name, modified, preview } = &labels[index];
+                let active = index == ACTIVE.get();
+                if active {
+                    theme::fill(memory, &rect, colors.background);
+                }
+                theme::fill(memory, &RECT { left: rect.right - 1, ..rect }, colors.line);
+                let color = if active { colors.text } else { colors.bar_text };
+                let name = if *modified { format!("*{name}") } else { name.clone() };
+                let close = rect.right - strip.button * 3 / 4;
+                let mut name_end = close;
+                if let Some(preview) = preview {
+                    name_end = close - strip.button * 3 / 4;
+                    let old = SelectObject(memory, icons);
+                    let icon = if *preview { "\u{E943}" } else { "\u{E890}" };
+                    text(icon, RECT { left: name_end, right: close, ..rect }, color, DT_CENTER);
+                    SelectObject(memory, old);
+                }
+                text(&name, RECT { left: left + scale(ui, 10), right: name_end, ..rect }, color, DT_LEFT);
+                text("×", RECT { left: close, ..rect }, color, DT_CENTER);
+            }
+            Kind::Pill(id) => {
+                let Some((_, name, color)) = group(id) else {
+                    continue;
+                };
+                let inset = scale(ui, 5);
+                let pill = RECT { top: top + inset, bottom: bottom - inset, ..rect };
+                rounded(memory, &pill, *color, Some(*color), radius);
+                if HOVER.get() == Some(id) {
+                    // A aba arrastada cairia neste grupo.
+                    let ring = scale(ui, 2);
+                    let outer =
+                        RECT { left: pill.left - ring, top: pill.top - ring, right: pill.right + ring, bottom: pill.bottom + ring };
+                    rounded(memory, &outer, colors.text, None, radius + ring);
+                }
+                let count = slots.iter().filter(|&&g| g == Some(id)).count();
+                let padding = scale(ui, 8);
+                let label = RECT { left: pill.left + padding, right: pill.right - padding, ..pill };
+                text(&pill_label(name, count), label, theme::text_over(*color), DT_CENTER);
+            }
         }
-        theme::fill(memory, &RECT { left: rect.right - 1, ..rect }, colors.line);
-        let color = if active { colors.text } else { colors.bar_text };
-        let name = if modified { format!("*{name}") } else { name };
-        let close = rect.right - strip.button * 3 / 4;
-        let mut name_end = close;
-        if let Some(preview) = preview {
-            name_end = close - strip.button * 3 / 4;
-            let old = SelectObject(memory, icons);
-            let icon = if preview { "\u{E943}" } else { "\u{E890}" };
-            text(icon, RECT { left: name_end, right: close, ..rect }, color, DT_CENTER);
-            SelectObject(memory, old);
+    }
+    // Contorno e nome dos grupos expandidos, por cima das abas.
+    for frame in &strip.bar.frames {
+        let Some((_, name, color)) = group(frame.group) else {
+            continue;
+        };
+        let rect = RECT { left: frame.left - offset, top: scale(ui, 2), right: frame.right - offset, bottom };
+        if rect.right <= 0 || rect.left >= strip.view {
+            continue;
         }
-        text(&name, RECT { left: left + scale(ui, 10), right: name_end, ..rect }, color, DT_LEFT);
-        text("×", RECT { left: close, ..rect }, color, DT_CENTER);
+        rounded(memory, &rect, *color, None, radius);
+        let padding = scale(ui, 10);
+        let label = RECT { left: rect.left + padding, right: rect.right - padding, top: rect.top, bottom: top };
+        text(name, label, *color, DT_LEFT);
     }
     RestoreDC(memory, saved);
     DeleteObject(icons);
-    let left = strip.total.min(strip.view);
+    let left = strip.bar.total.min(strip.view);
     text("+", RECT { left, right: left + strip.button, ..bounds }, colors.bar_text, DT_CENTER);
     if strip.lane_height > 0 {
         let (left, length) = strip.thumb(scroll);
         let margin = strip.lane_height / 4;
-        let thumb = RECT { left, right: left + length, top: strip.tabs_height + margin, bottom: height - margin };
+        let thumb = RECT { left, right: left + length, top: bottom + margin, bottom: height - margin };
         theme::fill(memory, &thumb, colors.disabled);
     }
     BitBlt(dc, 0, 0, strip.right, height, memory, 0, 0, SRCCOPY);
@@ -894,69 +1541,126 @@ pub unsafe fn wheel(ui: Ui, msg: &MSG) -> bool {
     }
     ScreenToClient(ui.main, &mut point);
     let strip = strip(ui);
-    if !(0..strip.tabs_height + strip.lane_height).contains(&point.y) {
+    if !(0..strip.height()).contains(&point.y) {
         return false;
     }
     let delta = (msg.wParam >> 16) as i16 as f32 / 120.0;
     let right = if msg.message == WM_MOUSEHWHEEL { delta } else { -delta };
-    scroll_to(ui, &strip, TARGET.get() + right * strip.width as f32 * 1.5);
+    scroll_to(ui, &strip, TARGET.get() + right * strip.bar.width as f32 * 1.5);
     true
 }
 
-/// Leva a aba ativa para perto do mouse. Usa a rolagem de destino, e não a do quadro atual:
-/// senão a animação que revela a aba clicada já a tiraria do lugar.
-unsafe fn drag_tab(ui: Ui, strip: &Strip) {
-    let Drag::Tab(grab) = DRAG.get() else {
-        return;
-    };
-    let left = (DRAG_X.get() - grab) as f32 + TARGET.get();
-    let last = TABS.with_borrow(Vec::len) - 1;
-    let (from, to) = (ACTIVE.get(), ((left / strip.width as f32).round().max(0.0) as usize).min(last));
-    if from != to {
-        TABS.with_borrow_mut(|tabs| {
-            let tab = tabs.remove(from);
-            tabs.insert(to, tab);
-        });
-        ACTIVE.set(to);
+/// Leva a aba ativa, ou o grupo arrastado, para perto do mouse, um passo por vez. Usa a rolagem
+/// de destino, e não a do quadro atual: senão a animação que revela a aba clicada já a tiraria do lugar.
+unsafe fn drag_tab(ui: Ui) {
+    let height = strip_height(ui);
+    let mut moved = false;
+    // Um salto grande do mouse passa por várias vizinhas.
+    for _ in 0..256 {
+        let strip = strip(ui);
+        let slots = slots();
+        let x = DRAG_X.get() + TARGET.get().round() as i32;
+        let step = match DRAG.get() {
+            Drag::Tab(grab) => {
+                HOVER.set(strip.bar.pill_at(x - grab + strip.bar.width / 2));
+                tab_step(&strip.bar, &slots, ACTIVE.get(), x - grab).map(|(to, group)| {
+                    let from = ACTIVE.get();
+                    rearrange(|tabs| {
+                        let mut tab = tabs.remove(from);
+                        tab.group = group;
+                        tabs.insert(to, tab);
+                    });
+                })
+            }
+            Drag::Group { id, grab, .. } => {
+                let Some((first, last)) = span(&slots, id) else {
+                    break;
+                };
+                group_step(&strip.bar, &slots, id, x - grab).map(|to| {
+                    rearrange(|tabs| {
+                        let block: Vec<Tab> = tabs.drain(first..=last).collect();
+                        tabs.splice(to..to, block);
+                    });
+                })
+            }
+            _ => None,
+        };
+        if step.is_none() {
+            break;
+        }
+        moved = true;
+    }
+    if moved {
+        MOVED.set(true);
+        if strip_height(ui) != height {
+            layout(ui);
+        }
         update_title(ui);
         session::schedule(ui, 0);
     }
+    redraw(ui, &strip(ui));
 }
 
 /// O mouse foi solto ou outra janela tomou o controle dele.
 pub fn cancel_drag() {
     DRAG.set(Drag::Nothing);
+    HOVER.set(None);
 }
 
 /// Clique troca, arrastar reordena, "×" ou botão do meio fecha, "+" abre, faixa de baixo rola.
 /// Nas abas de Markdown, o ícone ao lado do "×" alterna entre código e formatado.
-/// Botão direito no "+" oferece criar uma aba de Markdown.
+/// Clique no nome de um grupo ou na pílula abre ou recolhe o grupo; arrastar o move.
+/// Botão direito no "+" oferece criar uma aba de Markdown; numa aba ou num grupo, mostra o menu dele.
 pub unsafe fn mouse(ui: Ui, msg: u32, wparam: WPARAM, lparam: LPARAM) {
     let (x, y) = (lparam as i16 as i32, (lparam >> 16) as i16 as i32);
     let strip = strip(ui);
-    let on_tabs = (0..strip.tabs_height).contains(&y);
+    let (top, bottom) = strip.row();
+    let on_tabs = (top..bottom).contains(&y);
     let content = x + SCROLL.get().round() as i32;
-    let index = (on_tabs && x >= 0 && x < strip.view.min(strip.total)).then(|| (content / strip.width) as usize);
+    let inside = x >= 0 && x < strip.view;
+    let item = strip.bar.at(content).filter(|_| inside && on_tabs);
+    let index = item.and_then(|i| match i.kind {
+        Kind::Tab(index) => Some(index),
+        Kind::Pill(_) => None,
+    });
     let index = index.filter(|&index| index < TABS.with_borrow(Vec::len));
+    let pill = item.and_then(|i| match i.kind {
+        Kind::Pill(group) => Some(group),
+        Kind::Tab(_) => None,
+    });
+    let header = strip.bar.frame_at(content).filter(|_| inside && (0..top).contains(&y)).map(|f| f.group);
+    let group = pill.or(header);
     let id = index.map(|index| TABS.with_borrow(|tabs| tabs[index].id));
-    let from_right = index.map_or(i32::MAX, |i| (i as i32 + 1) * strip.width - content);
+    let from_right = item.filter(|_| index.is_some()).map_or(i32::MAX, |i| i.right() - content);
     let on_close = from_right <= strip.button * 3 / 4;
     let markdown = index.is_some_and(|i| TABS.with_borrow(|tabs| tabs[i].is_markdown()));
     let on_toggle = markdown && !on_close && from_right <= strip.button * 3 / 2;
-    let plus = strip.total.min(strip.view);
+    let plus = strip.bar.total.min(strip.view);
     let on_plus = on_tabs && (plus..plus + strip.button).contains(&x);
     match msg {
         WM_LBUTTONDOWN => {
-            let drag = match (index, id) {
-                (Some(_), Some(id)) if on_close => Drag::Close(id),
-                (Some(_), Some(id)) if on_toggle => Drag::Toggle(id),
-                (Some(index), _) => {
-                    let grab = index as i32 * strip.width;
+            let drag = match (index, id, group) {
+                (Some(_), Some(id), _) if on_close => Drag::Close(id),
+                (Some(_), Some(id), _) if on_toggle => Drag::Toggle(id),
+                (Some(index), _, _) => {
+                    let left = item.map_or(0, |i| i.left);
+                    let slots = slots();
+                    // A única aba de um grupo leva o grupo junto: arrastá-la para fora o desfaria.
+                    let alone = slots[index].filter(|&g| span(&slots, g).is_some_and(|(first, last)| first == last));
+                    let frame = alone.and_then(|g| strip.bar.frame(g));
                     activate(ui, index);
-                    Drag::Tab(x + TARGET.get().round() as i32 - grab)
+                    let target = x + TARGET.get().round() as i32;
+                    match frame {
+                        Some(frame) => Drag::Group { id: frame.group, grab: target - frame.left, toggles: false },
+                        None => Drag::Tab(target - left),
+                    }
+                }
+                (None, _, Some(group)) => {
+                    let left = strip.bar.unit(group).map_or(0, |unit| unit.0);
+                    Drag::Group { id: group, grab: x + TARGET.get().round() as i32 - left, toggles: true }
                 }
                 _ if on_plus => Drag::NewTab,
-                _ if y >= strip.tabs_height && y < strip.tabs_height + strip.lane_height => {
+                _ if y >= bottom && y < bottom + strip.lane_height => {
                     let (left, length) = strip.thumb(SCROLL.get());
                     // Fora do marcador, ele vem para baixo do mouse.
                     let grab = if (left..left + length).contains(&x) { x - left } else { length / 2 };
@@ -967,8 +1671,10 @@ pub unsafe fn mouse(ui: Ui, msg: u32, wparam: WPARAM, lparam: LPARAM) {
             };
             SetCapture(ui.main);
             DRAG_X.set(x);
+            DRAG_START.set(x);
+            MOVED.set(false);
             DRAG.set(drag);
-            if matches!(drag, Drag::Tab(_)) && strip.lane_height > 0 {
+            if dragging() && strip.lane_height > 0 {
                 start_animation(ui);
             }
         }
@@ -978,14 +1684,18 @@ pub unsafe fn mouse(ui: Ui, msg: u32, wparam: WPARAM, lparam: LPARAM) {
                 return;
             }
             DRAG_X.set(x);
+            if (x - DRAG_START.get()).abs() > scale(ui, 4) {
+                MOVED.set(true);
+            }
             match DRAG.get() {
-                Drag::Tab(_) => drag_tab(ui, &strip),
+                Drag::Tab(_) | Drag::Group { .. } => drag_tab(ui),
                 Drag::Thumb(grab) => jump_to(ui, &strip, strip.scroll_for_thumb(x - grab)),
                 _ => {}
             }
         }
         WM_LBUTTONUP => {
             let drag = DRAG.replace(Drag::Nothing);
+            let hover = HOVER.replace(None);
             ReleaseCapture();
             match (drag, index) {
                 (Drag::Close(pressed), Some(index)) if on_close && id == Some(pressed) => close(ui, index),
@@ -996,7 +1706,15 @@ pub unsafe fn mouse(ui: Ui, msg: u32, wparam: WPARAM, lparam: LPARAM) {
                     toggle_preview(ui);
                 }
                 (Drag::NewTab, _) if on_plus => open_blank(ui),
+                // Aba solta sobre um grupo recolhido: entra nele.
+                (Drag::Tab(_), _) if hover.is_some() => move_tab(ui, with(|tab| tab.id), hover),
+                (Drag::Group { id, toggles: true, .. }, _) if !MOVED.get() && group == Some(id) => {
+                    set_collapsed(ui, id, !is_collapsed(Some(id)));
+                }
                 _ => {}
+            }
+            if hover.is_some() {
+                redraw(ui, &strip);
             }
         }
         WM_MBUTTONUP => {
@@ -1014,6 +1732,13 @@ pub unsafe fn mouse(ui: Ui, msg: u32, wparam: WPARAM, lparam: LPARAM) {
             TrackPopupMenu(menu, TPM_RIGHTBUTTON, point.x, point.y, 0, ui.main, null());
             DestroyMenu(menu);
         }
+        WM_RBUTTONUP => {
+            if let Some(index) = index {
+                tab_menu(ui, index, x, y);
+            } else if let Some(group) = group {
+                group_menu(ui, group, x, y);
+            }
+        }
         _ => {}
     }
 }
@@ -1022,29 +1747,132 @@ pub unsafe fn mouse(ui: Ui, msg: u32, wparam: WPARAM, lparam: LPARAM) {
 mod tests {
     use super::*;
 
-    fn strip_of(count: i32) -> Strip {
-        let width = tab_width(count as usize, 800, 90, 200);
-        Strip { tabs_height: 32, lane_height: 10, width, total: count * width, view: 800, button: 32, right: 832 }
+    const SIZES: Sizes = Sizes { min: 90, max: 200, margin: 4, pad: 3 };
+
+    /// Barra de 800 pixels; os grupos em `collapsed` viram pílulas de 60.
+    fn bar_of(slots: &[Option<i64>], collapsed: &[i64]) -> Bar {
+        arrange(slots, |g| collapsed.contains(&g).then_some(60), 800, SIZES)
+    }
+
+    fn strip_of(count: usize) -> Strip {
+        let bar = bar_of(&vec![None; count], &[]);
+        Strip { header_height: 0, tabs_height: 32, lane_height: 10, bar, view: 800, button: 32, right: 832 }
     }
 
     #[test]
     fn tabs_shrink_then_scroll() {
-        assert_eq!(tab_width(0, 800, 90, 200), 200);
-        assert_eq!(tab_width(8, 800, 90, 200), 100);
-        assert_eq!(tab_width(20, 800, 90, 200), 90);
+        assert_eq!(bar_of(&[], &[]).width, 200);
+        assert_eq!(strip_of(8).bar.width, 100);
+        assert_eq!(strip_of(20).bar.width, 90);
         assert_eq!(strip_of(8).max_scroll(), 0.0);
         assert_eq!(strip_of(20).max_scroll(), 1000.0);
     }
 
     #[test]
+    fn groups_take_room_around_their_tabs() {
+        // Aba solta, grupo 7 com duas abas, grupo 9 recolhido.
+        let slots = [None, Some(7), Some(7), Some(9), Some(9)];
+        let bar = arrange(&slots, |g| (g == 9).then_some(60), 500, SIZES);
+        // 500 menos o contorno do 7 (2 × (4 + 3)) e a pílula do 9 (60 + 2 × 4), por 3 abas visíveis.
+        assert_eq!(bar.width, (500 - 14 - 68) / 3);
+        let w = bar.width;
+        let kinds: Vec<Kind> = bar.items.iter().map(|i| i.kind).collect();
+        assert_eq!(kinds, [Kind::Tab(0), Kind::Tab(1), Kind::Tab(2), Kind::Pill(9)]);
+        assert_eq!(bar.item(Kind::Tab(1)).unwrap().left, w + 4 + 3);
+        assert_eq!(bar.frames, [Frame { group: 7, left: w + 4, right: w + 4 + 3 + 2 * w + 3 }]);
+        assert_eq!(bar.item(Kind::Pill(9)).unwrap().left, bar.frames[0].right + 8);
+        assert_eq!(bar.total, bar.frames[0].right + 4 + 4 + 60 + 4);
+        assert_eq!(bar.unit(9), Some((bar.total - 64, bar.total - 4)));
+        assert_eq!(bar.pill_at(bar.total - 10), Some(9));
+        assert_eq!(bar.frame_at(w + 5).map(|f| f.group), Some(7));
+    }
+
+    #[test]
+    fn group_members_are_kept_together() {
+        assert_eq!(gather(&[Some(1), None, Some(2), Some(1), None, Some(2)]), [0, 3, 1, 2, 5, 4]);
+        assert_eq!(gather(&[None, None]), [0, 1]);
+        assert_eq!(blocks(&[None, Some(1), Some(1), None]), [(None, 0..1), (Some(1), 1..3), (None, 3..4)]);
+    }
+
+    #[test]
+    fn dragged_tab_swaps_then_enters_and_leaves_groups() {
+        let slots = [None, None, Some(7), Some(7)];
+        let bar = bar_of(&slots, &[]);
+        let (w, half) = (bar.width, bar.width / 2);
+        let tab = |i| bar.item(Kind::Tab(i)).unwrap();
+        // A borda da frente passou do meio da vizinha solta: troca.
+        assert_eq!(tab_step(&bar, &slots, 0, tab(1).middle() - w + 1), Some((1, None)));
+        assert_eq!(tab_step(&bar, &slots, 0, tab(1).middle() - w), None);
+        // O centro chegou no contorno do grupo: entra como primeira aba dele.
+        let frame = bar.frame(7).unwrap();
+        assert_eq!(tab_step(&bar, &slots, 1, frame.left - half), Some((1, Some(7))));
+        assert_eq!(tab_step(&bar, &slots, 1, frame.left - half - 1), None);
+        // Dentro do grupo, troca com a vizinha do grupo.
+        assert_eq!(tab_step(&bar, &slots, 3, tab(2).middle() - 1), Some((2, Some(7))));
+        // A primeira do grupo sai ao cruzar o contorno pela esquerda; a última, pela direita.
+        assert_eq!(tab_step(&bar, &slots, 2, frame.left - half - 1), Some((2, None)));
+        assert_eq!(tab_step(&bar, &slots, 2, frame.left - half), None);
+        assert_eq!(tab_step(&bar, &slots, 3, frame.right - half), Some((3, None)));
+        assert_eq!(tab_step(&bar, &slots, 3, frame.right - half - 1), None);
+    }
+
+    #[test]
+    fn dragged_tab_enters_a_group_from_the_right() {
+        let slots = [Some(7), Some(7), None];
+        let bar = bar_of(&slots, &[]);
+        let (frame, half) = (bar.frame(7).unwrap(), bar.width / 2);
+        assert_eq!(tab_step(&bar, &slots, 2, frame.right - half - 1), Some((2, Some(7))));
+        assert_eq!(tab_step(&bar, &slots, 2, frame.right - half), None);
+    }
+
+    #[test]
+    fn dragged_tab_passes_collapsed_groups_after_the_middle() {
+        let slots = [None, Some(9), Some(9), None];
+        let bar = bar_of(&slots, &[9]);
+        let (pill, half) = (bar.item(Kind::Pill(9)).unwrap(), bar.width / 2);
+        // Antes do meio, a aba está sobre a pílula: soltar ali a põe no grupo.
+        assert_eq!(tab_step(&bar, &slots, 0, pill.middle() - 1 - half), None);
+        assert_eq!(bar.pill_at(pill.middle() - 1), Some(9));
+        assert_eq!(tab_step(&bar, &slots, 0, pill.middle() + 1 - half), Some((2, None)));
+        assert_eq!(tab_step(&bar, &slots, 3, pill.middle() - 1 - half), Some((1, None)));
+    }
+
+    #[test]
+    fn dragged_group_passes_its_neighbors_whole() {
+        let slots = [Some(7), Some(7), None, Some(9), Some(9), Some(9)];
+        let bar = bar_of(&slots, &[9]);
+        let tab = bar.item(Kind::Tab(2)).unwrap();
+        let frame = bar.frame(7).unwrap();
+        let width = frame.right - frame.left;
+        // A borda direita do 7 passou do meio da aba solta: a primeira aba dele passa a ser a 1.
+        assert_eq!(group_step(&bar, &slots, 7, tab.middle() - width + 1), Some(1));
+        assert_eq!(group_step(&bar, &slots, 7, tab.middle() - width), None);
+        // O grupo 9, recolhido, vai para antes da aba solta.
+        assert_eq!(group_step(&bar, &slots, 9, tab.middle() - 1), Some(2));
+        // Na ponta não há para onde ir.
+        assert_eq!(group_step(&bar, &slots, 7, -100), None);
+        assert_eq!(group_step(&bar, &slots, 9, 10_000), None);
+
+        // Um grupo passa por outro inteiro, mesmo sendo mais largo que ele.
+        let slots = [Some(7), Some(7), Some(9), Some(9), Some(9), None];
+        let bar = bar_of(&slots, &[9]);
+        let frame = bar.frame(7).unwrap();
+        assert_eq!(group_step(&bar, &slots, 9, (frame.left + frame.right) / 2 - 1), Some(0));
+        let pill = bar.item(Kind::Pill(9)).unwrap();
+        assert_eq!(group_step(&bar, &slots, 7, pill.middle() + 1 - width), Some(3));
+        assert_eq!(group_step(&bar, &slots, 7, pill.middle() - width), None);
+    }
+
+    #[test]
     fn revealing_scrolls_only_as_needed() {
         let strip = strip_of(20);
-        assert_eq!(strip.revealing(0, 500.0), 0.0);
-        assert_eq!(strip.revealing(19, 0.0), 1000.0);
-        assert_eq!(strip.revealing(10, 500.0), 500.0);
-        assert_eq!(strip.revealing(5, 500.0), 450.0);
+        let none = vec![None; 20];
+        assert_eq!(strip.revealing(0, &none, 500.0), 0.0);
+        assert_eq!(strip.revealing(19, &none, 0.0), 1000.0);
+        assert_eq!(strip.revealing(10, &none, 500.0), 500.0);
+        assert_eq!(strip.revealing(5, &none, 500.0), 450.0);
         // Durante a abertura a janela muda de tamanho antes de haver abas.
-        assert_eq!(strip_of(0).revealing(0, 0.0), 0.0);
+        assert_eq!(strip_of(0).revealing(0, &[], 0.0), 0.0);
     }
 
     #[test]
@@ -1066,6 +1894,13 @@ mod tests {
             position != 135.0
         });
         assert!(frames.count() < 30);
+    }
+
+    #[test]
+    fn collapsed_groups_show_name_and_count() {
+        assert_eq!(pill_label("Ideias", 3), "Ideias (3)");
+        assert_eq!(pill_label("", 1), "1 aba");
+        assert_eq!(pill_label("", 2), "2 abas");
     }
 
     #[test]

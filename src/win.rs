@@ -7,6 +7,7 @@ mod goto;
 mod highlight;
 mod preview;
 mod print;
+mod prompt;
 mod session;
 mod tabs;
 mod theme;
@@ -197,7 +198,7 @@ pub fn run() {
             // Sem conseguir ler as abas, também não podemos gravar por cima delas.
             session::stop();
             database = Err(e);
-            Vec::new()
+            (Vec::new(), Vec::new())
         });
         match (tabs::load_saved(saved_tabs), path) {
             (_, Some(path)) => tabs::open_path(ui, &path),

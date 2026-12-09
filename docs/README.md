@@ -21,7 +21,7 @@ Substituto do Bloco de Notas do Windows, o mais leve possível. A leveza é a pr
 - **Stack:** Rust, Win32 nativo (`windows-sys`), editor [Scintilla](https://scintilla.org) compilado junto, SQLite embutido (`rusqlite`). Markdown lido com `pulldown-cmark` e mostrado formatado num RichEdit do próprio Windows.
 - **Plataforma:** Windows 11 x64. Linux e Mac são desejáveis no futuro.
 - **Idioma:** interface, comentários, commits e documentação em português; identificadores em inglês.
-- **Estado (dezembro de 2026):** v1 completa (paridade com o Bloco de Notas clássico, abas e sessão). Etapa 4, das modificações pedidas pelo usuário, em andamento: conforto nas abas, arquivos e barra de busca, atalhos de edição do VS Code e Markdown (cores, visão formatada e barra de formatação) prontos; instalação pendente (ver [backlog.md](backlog.md)).
+- **Estado (dezembro de 2026):** v1 completa (paridade com o Bloco de Notas clássico, abas e sessão). Etapa 4, das modificações pedidas pelo usuário, em andamento: conforto nas abas, grupos de abas, arquivos e barra de busca, atalhos de edição do VS Code e Markdown (cores, visão formatada e barra de formatação) prontos; instalação pendente (ver [backlog.md](backlog.md)).
 
 | | Meta | Última medição |
 |---|---|---|
@@ -42,13 +42,14 @@ O usuário achou a abertura rápida. A meta de 50 ms não foi atingida, e quase 
 | `src/scintilla.rs` | Trecho de `Scintilla.h` declarado à mão |
 | `src/win.rs` | Janela, mensagens, comandos, menus, salvar, barra de status |
 | `src/win/editor.rs` | Operações sobre um editor: texto, desfazer, linhas, vários cursores, busca, estilo |
-| `src/win/tabs.rs` | Lista de abas, abrir/trocar/fechar/reabrir, mudanças no disco, barra de abas |
+| `src/win/tabs.rs` | Lista de abas, abrir/trocar/fechar/reabrir, grupos, mudanças no disco, barra de abas |
 | `src/win/session.rs` | Ligação com o banco, configurações, arquivos recentes, conversa entre janelas |
 | `src/win/highlight.rs` | Cores do Markdown no editor (pinta o que o Scintilla pede) |
 | `src/win/preview.rs` | Visão formatada do Markdown (RichEdit só de leitura) e cliques em links |
 | `src/win/toolbar.rs` | Barra de formatação do Markdown, abaixo das abas, e suas dicas |
 | `src/win/find.rs` | Barra de localizar e substituir |
 | `src/win/goto.rs` | Diálogo de ir para linha |
+| `src/win/prompt.rs` | Diálogos de um campo montados na memória: o modelo usado pelo ir para linha e o que pede um texto (nome do grupo) |
 | `src/win/drop.rs` | Arrastar arquivos para a janela |
 | `src/win/print.rs` | Impressão e configuração de página |
 | `src/win/theme.rs` | Tema claro/escuro e menu escuro |
@@ -63,9 +64,10 @@ O usuário achou a abertura rápida. A meta de 50 ms não foi atingida, e quase 
 | Criar um comando de menu ou atalho | `win.rs`: constante do ID, `command`, `create_menu` e a lista `accels` em `run`; `update_menu` se ele puder ficar marcado ou desabilitado |
 | Criar uma configuração lembrada | `session.rs`: `load_settings` e `save_settings` |
 | Guardar algo novo por aba | `Tab` e `snapshot` em `tabs.rs`; `SavedTab` e a tabela `tabs` em `store.rs` (o banco do usuário já existe: ver [notas.md](notas.md#banco)) |
+| Mexer nos grupos de abas | `tabs.rs`: seção "Grupos" (ações e menus de botão direito), `arrange` (posições na barra), `tab_step` e `group_step` (arrastar), todos com testes; `SavedGroup` e a tabela `groups` em `store.rs`; as cores em `theme::GROUP_COLORS`, sempre no fim |
 | Criar um comando de edição | `editor.rs`, como um só passo de desfazer (`one_step`); depois, como qualquer comando de menu. Os IDs de `NEXT_MATCH` a `LINE_ABOVE` só agem com o foco no editor |
 | Mudar a busca | `find.rs` para a barra e suas teclas; `Query` em `editor.rs` para a busca em si |
-| Mudar cores | `theme.rs`: `DARK_COLORS` e `colors`; do Markdown, `markdown_palette` (visão formatada) e `highlight::define_styles` (editor) |
+| Mudar cores | `theme.rs`: `DARK_COLORS` e `colors`; dos grupos de abas, `GROUP_COLORS`; do Markdown, `markdown_palette` (visão formatada) e `highlight::define_styles` (editor) |
 | Mudar a aparência do Markdown formatado | `Writer` em `markdown.rs`, que gera o RTF; `preview.rs` para posição, zoom e links |
 | Mudar o que é colorido no Markdown | `markdown::style_line`, com testes; os estilos são `Kind` |
 | Criar um botão de formatação do Markdown | `Action` e `apply` em `markup.rs`, com teste; um ID `MD_*` em `win.rs` (dentro do intervalo `MD_BOLD..=MD_RULE`), em `format_markdown` e no submenu Formatar > Markdown; o botão em `BUTTONS`, em `toolbar.rs` |

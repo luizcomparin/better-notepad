@@ -11,7 +11,7 @@ main.rs → win::run
             │    ├─────── highlight (cores do Markdown) ── markdown
             │    ├─────── preview (um RichEdit por janela) ── markdown
             │    └─────── document (arquivos)
-            └─ toolbar (barra do Markdown) ── markup, find, goto, drop, print, theme
+            └─ toolbar (barra do Markdown) ── markup, find, goto, prompt, drop, print, theme
 ```
 
 `document`, `store`, `markdown` e `markup` não dependem do Windows, para servirem a outras plataformas. Mantenha assim.
@@ -48,7 +48,18 @@ O estado da interface fica em `thread_local!`, perto de quem o usa. `Ui` é uma 
 **Barra de abas**
 - A roda do mouse só rola a barra, sem trocar de aba (pedido do usuário). A ativa pode sair de vista; trocar de aba ou redimensionar a janela a traz de volta.
 - A rolagem é em pixels e animada: `SCROLL` é a posição do quadro atual e `TARGET`, a de destino. O timer da animação só roda enquanto há movimento.
-- Quando as abas não cabem, surge embaixo delas uma faixa com o marcador de rolagem, que pode ser arrastado. Ela muda a altura da barra, e `layout` precisa rodar quando a quantidade de abas muda.
+- Quando as abas não cabem, surge embaixo delas uma faixa com o marcador de rolagem, que pode ser arrastado. Ela muda a altura da barra, e `layout` precisa rodar quando a quantidade de abas ou de grupos muda, ou quando um grupo abre ou recolhe.
+- As posições não são mais `índice × largura`: `arrange` monta a lista do que está na barra (abas e pílulas, com posição e largura) e os contornos dos grupos. Desenho, clique, rolagem e arrasto usam essa lista.
+
+**Grupos de abas** (`tabs`, seção "Grupos")
+- Um grupo tem nome, cor e um estado: expandido ou recolhido. Cada `Tab` guarda o grupo a que pertence. A ordem dos grupos é a das abas deles; não há uma segunda ordem guardada.
+- **As abas de um grupo ficam sempre juntas na lista.** Toda mudança na ordem ou nos grupos passa por `rearrange`, que junta as abas de cada grupo logo depois da primeira, mantém a aba ativa pelo `id` e apaga os grupos que ficaram sem abas.
+- **Na barra:** com algum grupo, surge em cima das abas uma linha para os nomes. O grupo expandido tem um contorno da cor dele, que engloba o nome e as abas. O recolhido vira uma pílula com o nome e a quantidade de abas.
+- **Clique** no nome ou na pílula expande ou recolhe. **Botão direito** na aba: novo grupo com ela (pede o nome), mover para outro grupo, tirar do grupo. No nome ou na pílula: expandir ou recolher, renomear, cor, nova aba no grupo, desagrupar, fechar o grupo (pergunta sobre as abas não salvas e para no "Cancelar").
+- **A aba ativa nunca fica escondida:** recolher o grupo dela, ou pôr a aba num grupo recolhido, ativa a aba visível mais próxima. Ativar uma aba de um grupo recolhido (Ctrl+Shift+T, abrir um arquivo que já estava aberto) expande o grupo. Ctrl+Tab pula as abas escondidas.
+- **Arrastar uma aba** (`tab_step`): troca com a vizinha quando a borda da frente passa do meio dela. Pelo centro da aba: sai do grupo ao cruzar o contorno, entra num grupo ao chegar no contorno dele e passa por uma pílula depois do meio dela. Antes do meio, a pílula ganha um anel, e soltar a aba ali a põe no grupo.
+- **Arrastar um grupo** (`group_step`) pelo nome ou pela pílula leva o grupo inteiro para o outro lado da vizinha (aba, grupo ou pílula). A única aba de um grupo também leva o grupo, para que um arrasto não desfaça o grupo e perca nome e cor; para tirá-la, use o menu.
+- Cada passo do arrasto refaz a barra, e um salto grande do mouse dá vários passos seguidos.
 
 **Markdown** (`tabs`, `highlight`, `preview`)
 - Uma aba é Markdown pela extensão do arquivo (`markdown::is_markdown`). Aba sem arquivo só é se foi criada como Markdown (`Tab::markdown`, guardado no banco): botão direito no "+" ou Arquivo > Novo arquivo .md. Ela se chama "Sem título.md", e salvar sugere `.md`. Depois de salva, vale a extensão escolhida.
@@ -82,7 +93,7 @@ O estado da interface fica em `thread_local!`, perto de quem o usa. `Ui` é uma 
 - O mutex é criado dentro da transação que registra a janela. Assim, nenhum outro processo a vê como morta.
 - O ID de uma aba é `janela << 20` mais um contador, para não colidir entre processos.
 - `tabs.content` só tem valor quando há alterações não salvas. Se for `NULL`, o texto vem do arquivo.
-- `Store::save` apaga as abas da janela que não estão no `Arrangement` recebido.
+- `Store::save` apaga as abas da janela que não estão no `Arrangement` recebido e regrava todos os grupos dela (tabela `groups`; o grupo de cada aba fica em `tabs.group_id`). Grupos são herdados junto com as abas de janelas mortas. Uma aba fechada e reaberta com Ctrl+Shift+T volta ao grupo, se ele ainda existir.
 
 ## Regras que não podem ser quebradas
 

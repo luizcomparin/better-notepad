@@ -11,6 +11,7 @@
 | Desenho por GDI, e não DirectWrite | É o padrão do Scintilla e o mais leve. Emojis ficam em preto e branco, como no RichEdit |
 | `windows-sys`, e não `windows` | Bindings crus, sem camada extra. O Scintilla é falado por mensagens, declaradas em `scintilla.rs` |
 | Barras de abas e de status desenhadas à mão | As do Windows não têm tema escuro |
+| Grupos de abas mostrados na própria barra (contorno e pílula), sem atalhos de teclado | Pedido do usuário, com cores à moda do Chrome. A ordem dos grupos vem das abas, para não haver duas ordens para manter em acordo |
 | Diálogos padrão do Windows (comdlg32) para abrir, salvar, fonte e impressão | Pouco código e já traduzidos. Ficam claros no tema escuro |
 | Barra de busca própria, no lugar do diálogo da comdlg32 | Pedido do usuário: fica dentro da janela, segue o tema e busca enquanto se digita. Usa controles nativos (botões owner-draw), para o teclado funcionar |
 | Verificar o disco por timer, e não com notificações do sistema | Mais simples, e só consulta um arquivo por vez |
@@ -59,8 +60,8 @@
 ## Banco
 
 - Fica em `%LOCALAPPDATA%\BetterNotepad\data.db`, em modo WAL. Os rascunhos ficam sem criptografia.
-- **Colunas novas:** as tabelas usam `CREATE TABLE IF NOT EXISTS`, que não altera as já existentes. `Store::prepare` consulta `pragma_table_info` e acrescenta as que faltam com `ALTER TABLE` (foi assim com `tabs.preview` e `tabs.markdown`). Coluna nova precisa de valor padrão, e há um teste com um banco no formato antigo.
-- `encoding`, `eol` e a configuração `theme` guardam o índice em `ALL`. Não reordene essas listas.
+- **Colunas novas:** as tabelas usam `CREATE TABLE IF NOT EXISTS`, que não altera as já existentes. `Store::prepare` consulta `pragma_table_info` e acrescenta as que faltam com `ALTER TABLE` (foi assim com `tabs.preview` e `tabs.markdown`). Coluna nova precisa de valor padrão (ou aceitar `NULL`, como `tabs.group_id`), e há um teste com um banco no formato antigo.
+- `encoding`, `eol` e a configuração `theme` guardam o índice em `ALL`, e `groups.color` o índice em `theme::GROUP_COLORS`. Não reordene essas listas.
 
 ## Build
 
@@ -82,6 +83,8 @@ Medido em dezembro de 2026, num i7-13620H com Windows 11:
 
 - **Não encha a tela do usuário de janelas.** Ele já reclamou disso. Prefira testes sem janela; se precisar abrir o app, use poucas janelas e avise antes quantas serão.
 - **Abra o app ao menos uma vez antes do commit.** Os testes automáticos não passam por `win::run`.
+- **A janela de teste toma o foco,** mesmo aberta com `SW_SHOWNOACTIVATE`. Se o usuário estiver digitando em outro programa, as letras vão parar nela. Avise antes de abrir.
+- **Menus de botão direito** (`TrackPopupMenu`) podem ser testados por teclado: poste `WM_RBUTTONUP` na janela, ache o menu pela classe `#32768` e poste `WM_KEYDOWN` com setas e Enter, com uma pausa entre as teclas. Um submenu abre com Enter ou seta para a direita e já vem com o primeiro item destacado.
 - **Isole o teste** com a variável `BETTER_NOTEPAD_DATA` apontando para uma pasta temporária. Ela muda o banco e o nome da classe da janela, então o teste não toca nas abas do usuário.
 - **O usuário pode estar com o app aberto.** Encerre só os processos que você iniciou, nunca pelo nome.
 - **Automação:** envie `WM_COMMAND` com o ID do comando. Use `PostMessage` quando ele abrir um diálogo, porque `SendMessage` ficaria preso. Para preencher campos de outro processo use `WM_SETTEXT`; `SetDlgItemText` não funciona. Capture a janela com `PrintWindow` e a opção 2. Ele **força o redesenho**, então não serve para verificar se a tela se atualiza sozinha: nesse caso, deixe a janela por cima e copie a tela (`CopyFromScreen`) só na área dela.

@@ -1,4 +1,4 @@
-//! Banco local (SQLite): configurações, abas abertas e textos ainda não salvos.
+//! Banco local (SQLite): configurações, abas abertas, grupos de abas e textos ainda não salvos.
 //!
 //! Cada janela aberta é um processo e tem uma linha em `windows`. As abas de janelas
 //! que já não existem são herdadas pela próxima que abrir.
@@ -26,6 +26,17 @@ pub struct SavedTab {
     pub preview: bool,
     /// Aba sem arquivo criada como Markdown.
     pub markdown: bool,
+    /// Grupo a que a aba pertence.
+    pub group: Option<i64>,
+}
+
+/// Grupo de abas: nome, cor (índice na paleta) e se está recolhido.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SavedGroup {
+    pub id: i64,
+    pub name: String,
+    pub color: usize,
+    pub collapsed: bool,
 }
 
 /// Lugar de cada aba na janela.
@@ -34,11 +45,13 @@ pub struct Place {
     pub id: i64,
     pub caret: i32,
     pub preview: bool,
+    pub group: Option<i64>,
 }
 
-/// As abas na ordem em que aparecem.
+/// As abas na ordem em que aparecem, e os grupos que existem.
 pub struct Arrangement {
     pub tabs: Vec<Place>,
+    pub groups: Vec<SavedGroup>,
     pub active: i64,
 }
 
@@ -67,6 +80,13 @@ impl Store {
                  modified_at INTEGER,
                  size INTEGER,
                  content TEXT
+             );
+             CREATE TABLE IF NOT EXISTS groups (
+                 id INTEGER PRIMARY KEY,
+                 window INTEGER NOT NULL,
+                 name TEXT NOT NULL,
+                 color INTEGER NOT NULL,
+                 collapsed INTEGER NOT NULL
              );",
         )?;
         // Colunas que vieram depois da primeira versão do banco.
@@ -76,6 +96,9 @@ impl Store {
             if !columns.iter().any(|c| c == column) {
                 connection.execute(&format!("ALTER TABLE tabs ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0"), [])?;
             }
+        }
+        if !columns.iter().any(|c| c == "group_id") {
+            connection.execute("ALTER TABLE tabs ADD COLUMN group_id INTEGER", [])?;
         }
         Ok(Store { connection })
     }
@@ -100,6 +123,7 @@ impl Store {
         lock(id);
         for dead in existing.into_iter().filter(|&other| !alive(other)) {
             transaction.execute("UPDATE tabs SET window = ?1 WHERE window = ?2", [id, dead])?;
+            transaction.execute("UPDATE groups SET window = ?1 WHERE window = ?2", [id, dead])?;
             transaction.execute("DELETE FROM windows WHERE id = ?1", [dead])?;
         }
         transaction.commit()?;
@@ -114,13 +138,14 @@ impl Store {
     pub fn forget_window(&mut self, window: i64) -> Result<()> {
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         transaction.execute("DELETE FROM tabs WHERE window = ?1", [window])?;
+        transaction.execute("DELETE FROM groups WHERE window = ?1", [window])?;
         transaction.execute("DELETE FROM windows WHERE id = ?1", [window])?;
         transaction.commit()
     }
 
     pub fn tabs(&self, window: i64) -> Result<Vec<SavedTab>> {
         let mut statement = self.connection.prepare(
-            "SELECT id, path, encoding, eol, mixed_eol, modified_at, size, content, caret, active, preview, markdown
+            "SELECT id, path, encoding, eol, mixed_eol, modified_at, size, content, caret, active, preview, markdown, group_id
              FROM tabs WHERE window = ?1 ORDER BY position, id",
         )?;
         let rows = statement.query_map([window], |row| {
@@ -140,7 +165,16 @@ impl Store {
                 active: row.get(9)?,
                 preview: row.get(10)?,
                 markdown: row.get(11)?,
+                group: row.get(12)?,
             })
+        })?;
+        rows.collect()
+    }
+
+    pub fn groups(&self, window: i64) -> Result<Vec<SavedGroup>> {
+        let mut statement = self.connection.prepare("SELECT id, name, color, collapsed FROM groups WHERE window = ?1 ORDER BY id")?;
+        let rows = statement.query_map([window], |row| {
+            Ok(SavedGroup { id: row.get(0)?, name: row.get(1)?, color: row.get::<_, u32>(2)? as usize, collapsed: row.get(3)? })
         })?;
         rows.collect()
     }
@@ -170,11 +204,18 @@ impl Store {
         transaction.execute("UPDATE tabs SET position = -1 WHERE window = ?1", [window])?;
         for (position, tab) in arrangement.tabs.iter().enumerate() {
             transaction.execute(
-                "UPDATE tabs SET position = ?1, caret = ?2, active = ?3, preview = ?4 WHERE id = ?5 AND window = ?6",
-                params![position as i64, tab.caret, tab.id == arrangement.active, tab.preview, tab.id, window],
+                "UPDATE tabs SET position = ?1, caret = ?2, active = ?3, preview = ?4, group_id = ?5 WHERE id = ?6 AND window = ?7",
+                params![position as i64, tab.caret, tab.id == arrangement.active, tab.preview, tab.group, tab.id, window],
             )?;
         }
         transaction.execute("DELETE FROM tabs WHERE window = ?1 AND position = -1", [window])?;
+        transaction.execute("DELETE FROM groups WHERE window = ?1", [window])?;
+        for group in &arrangement.groups {
+            transaction.execute(
+                "INSERT OR REPLACE INTO groups (id, window, name, color, collapsed) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![group.id, window, group.name, group.color as i64, group.collapsed],
+            )?;
+        }
         transaction.commit()
     }
 }
@@ -202,11 +243,12 @@ mod tests {
             active: false,
             preview: false,
             markdown: id == 1,
+            group: None,
         }
     }
 
     fn places(tabs: &[(i64, i32)]) -> Vec<Place> {
-        tabs.iter().map(|&(id, caret)| Place { id, caret, preview: id == 2 }).collect()
+        tabs.iter().map(|&(id, caret)| Place { id, caret, preview: id == 2, group: None }).collect()
     }
 
     #[test]
@@ -214,21 +256,44 @@ mod tests {
         let mut store = store();
         let window = store.start_window(|_| (), |_| true).unwrap();
         let (a, b) = (tab(1, Some("olá\n😀")), tab(2, None));
-        store.save(window, &[a.clone(), b.clone()], &Arrangement { tabs: places(&[(2, 7), (1, 3)]), active: 1 }).unwrap();
+        store.save(window, &[a.clone(), b.clone()], &Arrangement { groups: Vec::new(), tabs: places(&[(2, 7), (1, 3)]), active: 1 }).unwrap();
         let expected = [SavedTab { caret: 7, preview: true, ..b.clone() }, SavedTab { caret: 3, active: true, ..a }];
         assert_eq!(store.tabs(window).unwrap(), expected);
 
-        store.save(window, &[], &Arrangement { tabs: places(&[(2, 0)]), active: 2 }).unwrap();
+        store.save(window, &[], &Arrangement { groups: Vec::new(), tabs: places(&[(2, 0)]), active: 2 }).unwrap();
         assert_eq!(store.tabs(window).unwrap(), [SavedTab { active: true, preview: true, ..b }]);
+    }
+
+    #[test]
+    fn groups_round_trip_and_follow_their_tabs() {
+        let mut store = store();
+        let window = store.start_window(|_| (), |_| true).unwrap();
+        let group = SavedGroup { id: 9, name: "Trabalho & casa".into(), color: 3, collapsed: true };
+        let mut tabs = places(&[(1, 0), (2, 0)]);
+        tabs[1].group = Some(9);
+        let arrangement = Arrangement { tabs, groups: vec![group.clone()], active: 1 };
+        store.save(window, &[tab(1, None), tab(2, None)], &arrangement).unwrap();
+        assert_eq!(store.groups(window).unwrap(), std::slice::from_ref(&group));
+        assert_eq!(store.tabs(window).unwrap().iter().map(|t| t.group).collect::<Vec<_>>(), [None, Some(9)]);
+
+        // Uma janela morta deixa os grupos para a próxima.
+        let heir = store.start_window(|_| (), |id| id != window).unwrap();
+        assert_eq!(store.groups(heir).unwrap(), [group]);
+
+        // O grupo que sai do arranjo sai do banco.
+        store.save(heir, &[], &Arrangement { tabs: places(&[(1, 0)]), groups: Vec::new(), active: 1 }).unwrap();
+        assert!(store.groups(heir).unwrap().is_empty());
+        store.forget_window(heir).unwrap();
+        assert!(store.groups(heir).unwrap().is_empty());
     }
 
     #[test]
     fn only_dead_windows_are_inherited() {
         let mut store = store();
         let dead = store.start_window(|_| (), |_| true).unwrap();
-        store.save(dead, &[tab(1, Some("rascunho"))], &Arrangement { tabs: places(&[(1, 0)]), active: 1 }).unwrap();
+        store.save(dead, &[tab(1, Some("rascunho"))], &Arrangement { groups: Vec::new(), tabs: places(&[(1, 0)]), active: 1 }).unwrap();
         let live = store.start_window(|_| (), |_| true).unwrap();
-        store.save(live, &[tab(2, None)], &Arrangement { tabs: places(&[(2, 0)]), active: 2 }).unwrap();
+        store.save(live, &[tab(2, None)], &Arrangement { groups: Vec::new(), tabs: places(&[(2, 0)]), active: 2 }).unwrap();
         assert!(store.others_alive(dead, |_| true).unwrap());
 
         let heir = store.start_window(|_| (), |id| id == live).unwrap();
@@ -254,6 +319,7 @@ mod tests {
         let store = Store::prepare(connection).unwrap();
         assert!(!store.tabs(1).unwrap()[0].preview);
         assert!(!store.tabs(1).unwrap()[0].markdown);
+        assert_eq!(store.tabs(1).unwrap()[0].group, None);
         // Abrir de novo não tenta criar a coluna outra vez.
         Store::prepare(store.connection).unwrap();
     }
