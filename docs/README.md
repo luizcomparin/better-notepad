@@ -89,7 +89,7 @@ cargo build --release
 powershell -ExecutionPolicy Bypass -File instalar.ps1
 ```
 
-O build fica em `target/release/better-notepad.exe`. O usuário usa a cópia instalada em `%LOCALAPPDATA%\Programs\BetterNotepad`, então ao concluir uma mudança rode `instalar.ps1`: ele compila em release e troca o `.exe` instalado, mesmo com o app aberto. Com `-Pasta <dir>` ele só copia os arquivos para outra pasta, sem tocar no registro: use para testar o próprio script. Se o `cargo` não for encontrado, ele está em `%USERPROFILE%\.cargo\bin`.
+O build fica em `target/release/better-notepad.exe`. O usuário usa a cópia instalada em `%LOCALAPPDATA%\Programs\BetterNotepad`, então **depois de cada push com mudanças no app, rode `instalar.ps1`**: ele compila em release e troca o `.exe` instalado, mesmo com o app aberto. Com `-Pasta <dir>` ele só copia os arquivos para outra pasta, sem tocar no registro: use para testar o próprio script. Se o `cargo` não for encontrado, ele está em `%USERPROFILE%\.cargo\bin`.
 
 Antes de abrir o app para testar, leia [Testar o app de verdade](notas.md#testar-o-app-de-verdade).
 

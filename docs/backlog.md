@@ -10,7 +10,7 @@ Pedido pelo usuário para registrar e fazer depois: nada no momento.
 
 Implementado, mas nunca testado no app real:
 
-- Instalação: escolher o Better Notepad como padrão pelo "Abrir com" e por Aplicativos padrão, abrir um arquivo com duplo clique, o atalho do Menu Iniciar e desinstalar pelas Configurações. Foram vistos: o registro gravado, a cópia instalada e a atualização com o app aberto (numa pasta de teste).
+- Instalação: o atalho do Menu Iniciar e desinstalar pelas Configurações. Foram vistos: o registro gravado, a cópia instalada, a atualização com o app aberto (numa pasta de teste) e, pelo usuário, abrir um `.txt` com duplo clique depois de escolher o app como padrão.
 
 - Janelas de abrir, salvar como, fonte, imprimir e configurar página.
 - Na barra de abas: "×", botão do meio e rolagem com touchpad.
