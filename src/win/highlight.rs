@@ -17,10 +17,10 @@ pub unsafe fn is_markdown(edit: HWND) -> bool {
     !GetPropW(edit, MARKDOWN).is_null()
 }
 
-/// Liga ou desliga as cores. Só repinta se mudou.
-pub unsafe fn set_markdown(edit: HWND, on: bool) {
+/// Liga ou desliga as cores. Só repinta se mudou; devolve se mudou.
+pub unsafe fn set_markdown(edit: HWND, on: bool) -> bool {
     if is_markdown(edit) == on {
-        return;
+        return false;
     }
     if on {
         SetPropW(edit, MARKDOWN, 1 as _);
@@ -30,6 +30,7 @@ pub unsafe fn set_markdown(edit: HWND, on: bool) {
     send(edit, SCI_CLEARDOCUMENTSTYLE, 0, 0);
     send(edit, SCI_STARTSTYLING, 0, 0);
     InvalidateRect(edit, null(), 0);
+    true
 }
 
 /// Pinta do último ponto pintado até `end`. Cada linha guarda (SCI_SETLINESTATE) se termina

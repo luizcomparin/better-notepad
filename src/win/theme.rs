@@ -2,7 +2,7 @@
 //! apps Win32; usamos as mesmas mensagens e funções internas que o Notepad++ usa.
 
 use super::editor::{self, EditorColors};
-use super::{highlight, preview, tabs, Ui, FONT, ZOOM};
+use super::{highlight, preview, tabs, toolbar, Ui, FONT, ZOOM};
 use crate::markdown::Palette;
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -131,6 +131,7 @@ pub unsafe fn apply(ui: Ui) {
         style_editor(edit);
     }
     preview::restyle(ui);
+    toolbar::restyle();
     RedrawWindow(ui.main, null_mut(), null_mut(), RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
 }
 
@@ -160,6 +161,10 @@ pub unsafe fn style_preview(hwnd: HWND) {
     const EM_SETBKGNDCOLOR: u32 = WM_USER + 67;
     style_scrollbars(hwnd);
     SendMessageW(hwnd, EM_SETBKGNDCOLOR, 0, colors().background as LPARAM);
+}
+
+pub unsafe fn style_tooltip(hwnd: HWND) {
+    SetWindowTheme(hwnd, if DARK.get() { w!("DarkMode_Explorer") } else { null_mut() }, null_mut());
 }
 
 pub unsafe fn markdown_palette() -> Palette {

@@ -11,10 +11,10 @@ main.rs → win::run
             │    ├─────── highlight (cores do Markdown) ── markdown
             │    ├─────── preview (um RichEdit por janela) ── markdown
             │    └─────── document (arquivos)
-            └─ find, goto, drop, print, theme
+            └─ toolbar (barra do Markdown) ── markup, find, goto, drop, print, theme
 ```
 
-`document`, `store` e `markdown` não dependem do Windows, para servirem a outras plataformas. Mantenha assim.
+`document`, `store`, `markdown` e `markup` não dependem do Windows, para servirem a outras plataformas. Mantenha assim.
 
 O estado da interface fica em `thread_local!`, perto de quem o usa. `Ui` é uma cópia barata dos handles da janela, e `ui.edit()` devolve sempre o editor da aba ativa **naquele momento**, mesmo quando ele está escondido atrás da visão formatada. `ui.view()` devolve o que está à mostra: é o que recebe o foco.
 
@@ -57,6 +57,10 @@ O estado da interface fica em `thread_local!`, perto de quem o usa. `Ui` é uma 
 - A visão é refeita quando o texto muda sem digitação (recarga do disco, desfazer pelo menu), ao trocar tema ou zoom, e 150 ms depois de a janela parar de mudar de largura.
 - Alternam a visão: Ctrl+Shift+V, Exibir > Visão formatada e o ícone ao lado do "×" nas abas de Markdown. Salvar com outra extensão volta a aba para o código.
 - **Links:** endereços da web abrem no navegador; caminhos relativos à pasta do arquivo abrem numa aba. Nada é executado.
+- **Barra de formatação** (`toolbar`): fica entre as abas e a barra de busca, só em abas de Markdown; `layout` soma a altura dela. Cada botão é um comando `MD_*`, igual ao do menu Formatar > Markdown e dos atalhos (Ctrl+B, Ctrl+I, Ctrl+U, Ctrl+K).
+- **Formatar** (`win::format_markdown`): pega as linhas inteiras da seleção principal, `markup::apply` devolve o novo texto e a nova seleção, e o editor troca as linhas num só passo de desfazer. Repetir a ação desfaz a formatação (negrito em texto já negrito tira os `**`).
+- **Sublinhado** não existe no Markdown: vira `<u>`, que a visão formatada mostra sublinhado. Ctrl+U sublinha no Markdown e desfaz o último cursor nos outros arquivos (`CTRL_U`).
+- A barra é desenhada por nós, como a de abas. As dicas são um tooltip do Windows (comctl32, carregada só quando a barra aparece pela primeira vez).
 
 **Teclado** (loop em `win::run`)
 - A ordem importa: teclas da barra de busca, roda sobre as abas, zoom com a roda, atalhos do app e, por fim, Tab entre os controles da barra.
@@ -90,4 +94,4 @@ O estado da interface fica em `thread_local!`, perto de quem o usa. `Ui` é uma 
 5. **Não guardar índice de aba através de uma caixa de mensagem.** Use o `id`, como em `tabs::activate`.
 6. **Não altere o texto ao tratar `SCN_MODIFIED`.** O Scintilla está no meio da mudança; deixe para `WM_TEXT_CHANGED`.
 7. **Formatação vale para todas as abas.** Fonte, zoom, quebra e tema percorrem `tabs::edits()`, e `create_editor` aplica o mesmo às novas. A visão formatada acompanha por `preview::restyle`.
-8. **A visão formatada é só leitura.** Com ela à mostra, comandos que alteram o texto (desfazer, colar, data, linhas, cursores) não fazem nada, porque mexeriam no editor escondido. Buscar e ir para linha voltam para o código antes.
+8. **A visão formatada é só leitura.** Com ela à mostra, comandos que alteram o texto (desfazer, colar, data, linhas, cursores, formatação do Markdown) não fazem nada, porque mexeriam no editor escondido. Buscar e ir para linha voltam para o código antes.

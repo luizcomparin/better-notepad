@@ -210,7 +210,10 @@ pub unsafe fn touch(ui: Ui) {
 /// Cores do editor conforme a extensão. Uma aba que deixou de ser Markdown volta para o código.
 unsafe fn sync_markdown(ui: Ui) {
     let markdown = with(|tab| tab.is_markdown());
-    highlight::set_markdown(EDIT.get(), markdown);
+    if highlight::set_markdown(EDIT.get(), markdown) {
+        // A barra de formatação apareceu ou sumiu.
+        layout(ui);
+    }
     if !markdown && with(|tab| std::mem::take(&mut tab.preview)) {
         show_view(ui);
     }
@@ -246,6 +249,11 @@ pub unsafe fn toggle_preview(ui: Ui) {
     show_view(ui);
     update_title(ui);
     session::schedule(ui, 0);
+}
+
+/// A aba ativa é de Markdown. Vale também antes de haver abas, durante a abertura.
+pub fn active_is_markdown() -> bool {
+    TABS.with_borrow(|tabs| tabs.get(ACTIVE.get()).is_some_and(Tab::is_markdown))
 }
 
 pub fn previewing() -> bool {

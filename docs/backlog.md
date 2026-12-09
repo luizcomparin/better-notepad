@@ -21,7 +21,7 @@ Implementado, mas nunca testado no app real:
 - Digitação por IME (japonês, chinês) e painel de emojis.
 - Atalhos de teclado, menu do botão direito e zoom com Ctrl + roda.
 - Monitores com escalas diferentes e modo de alto contraste.
-- Markdown: clique de verdade no ícone da aba, Ctrl+Shift+V pelo teclado, link abrindo no navegador e arrastar arquivo sobre a visão formatada. Testados só por comandos enviados ao app; o clique em link para outro `.md` foi testado.
+- Markdown: Ctrl+B, Ctrl+I, Ctrl+U e Ctrl+K pelo teclado, dicas e destaque dos botões da barra ao passar o mouse; clique de verdade no ícone da aba, Ctrl+Shift+V pelo teclado, link abrindo no navegador e arrastar arquivo sobre a visão formatada. Testados só por comandos enviados ao app; o clique em link para outro `.md` foi testado.
 - Desligar o Windows com o app aberto.
 
 ## Limitações conhecidas
@@ -47,6 +47,10 @@ Implementado, mas nunca testado no app real:
   - A posição ao alternar é aproximada (proporção do texto), e só vale do código para o formatado.
   - Arquivos grandes demoram para formatar (ver [notas.md](notas.md#richedit-visão-formatada)).
   - Aba sem arquivo não pode ser formatada; salve como `.md` antes.
+- **Barra de formatação do Markdown:**
+  - Age só na seleção principal; com vários cursores, os outros são descartados.
+  - Não há tamanho de letra, fonte, cor nem alinhamento: o Markdown não tem.
+  - Em janelas estreitas, os botões da direita ficam escondidos atrás do "Visualizar".
 - **Cores do Markdown no editor:** títulos sublinhados com `===` ou `---` não são coloridos (só a linha de baixo), nem blocos de código feitos só com recuo.
 
 ## Ideias
@@ -64,6 +68,7 @@ Implementado, mas nunca testado no app real:
 - Contador de ocorrências na barra de busca.
 - Números de linha (o Scintilla já tem).
 - Busca dentro da visão formatada do Markdown, e imagens nela.
+- Arquivos `.rtf` com texto rico de verdade (negrito, tamanho, fonte, cor, alinhamento), com a mesma barra. Discutido com o usuário em dezembro de 2026; ficou para depois.
 - Emojis coloridos, com DirectWrite; medir o custo antes.
 - Opção de começar sem restaurar a sessão.
 

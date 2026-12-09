@@ -476,6 +476,19 @@ impl Writer {
             }
             Event::InlineHtml(text) | Event::Html(text) => {
                 self.start_paragraph();
+                // As poucas tags que a barra de formatação escreve. Liga e desliga, sem chaves,
+                // para uma tag sem par não desmontar o RTF.
+                let tag = text.trim().to_ascii_lowercase();
+                let control = match tag.as_str() {
+                    "<u>" | "<ins>" => "\\ul ",
+                    "</u>" | "</ins>" => "\\ulnone ",
+                    "<br>" | "<br/>" | "<br />" => "\\line ",
+                    _ => "",
+                };
+                if !control.is_empty() {
+                    self.out.push_str(control);
+                    return;
+                }
                 self.out.push_str(&format!("{{\\cf{DIM} "));
                 self.text(&text);
                 self.out.push('}');
@@ -830,6 +843,12 @@ mod tests {
             assert!(rtf.contains(piece), "falta {piece} em {rtf}");
         }
         assert_eq!(rtf.matches("\\row").count(), 5, "tabela (2), código, linha e citação");
+    }
+
+    #[test]
+    fn underline_tags_become_underline() {
+        let rtf = to_rtf("a <u>sub</u> b </u>", &palette(), 9000);
+        assert!(rtf.contains(r"\ul sub\ulnone  b \ulnone"), "{rtf}");
     }
 
     #[test]

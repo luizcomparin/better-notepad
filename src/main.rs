@@ -2,6 +2,7 @@
 
 mod document;
 mod markdown;
+mod markup;
 mod store;
 #[cfg(windows)]
 mod scintilla;

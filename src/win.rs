@@ -10,8 +10,10 @@ mod print;
 mod session;
 mod tabs;
 mod theme;
+mod toolbar;
 
 use crate::document::{self, Encoding, Eol};
+use crate::markup::{self, Action};
 use crate::scintilla::*;
 use editor::Font;
 use std::cell::Cell;
@@ -89,6 +91,26 @@ const ZOOM_OUT: u16 = 401;
 const ZOOM_RESET: u16 = 402;
 const PREVIEW: u16 = 403;
 const THEME: u16 = 410; // + índice em Theme::ALL
+// Formatação do Markdown, de MD_BOLD a MD_RULE.
+const MD_BOLD: u16 = 500;
+const MD_ITALIC: u16 = 501;
+const MD_UNDERLINE: u16 = 502;
+const MD_STRIKE: u16 = 503;
+const MD_CODE: u16 = 504;
+const MD_H1: u16 = 505;
+const MD_H2: u16 = 506;
+const MD_H3: u16 = 507;
+const MD_BULLET: u16 = 508;
+const MD_NUMBERED: u16 = 509;
+const MD_TASK: u16 = 510;
+const MD_QUOTE: u16 = 511;
+const MD_LINK: u16 = 512;
+const MD_IMAGE: u16 = 513;
+const MD_TABLE: u16 = 514;
+const MD_CODE_BLOCK: u16 = 515;
+const MD_RULE: u16 = 516;
+/// Ctrl+U: sublinhado no Markdown, desfazer cursor nos outros arquivos.
+const CTRL_U: u16 = 520;
 
 #[derive(Clone, Copy)]
 struct Ui {
@@ -208,7 +230,10 @@ pub fn run() {
             key(FCONTROL, b'P' as u16, PRINT),
             key(FCONTROL, b'D' as u16, NEXT_MATCH),
             key(FCONTROL | FSHIFT, b'L' as u16, ALL_MATCHES),
-            key(FCONTROL, b'U' as u16, DROP_CURSOR),
+            key(FCONTROL, b'U' as u16, CTRL_U),
+            key(FCONTROL, b'B' as u16, MD_BOLD),
+            key(FCONTROL, b'I' as u16, MD_ITALIC),
+            key(FCONTROL, b'K' as u16, MD_LINK),
             key(FCONTROL | FALT, VK_UP, CURSOR_UP),
             key(FCONTROL | FALT, VK_DOWN, CURSOR_DOWN),
             key(FALT, VK_UP, MOVE_UP),
@@ -267,7 +292,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             layout(ui);
         }
         WM_PAINT => paint(ui),
-        WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MBUTTONUP => tabs::mouse(ui, msg, wparam, lparam),
+        WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MBUTTONUP => {
+            if !toolbar::mouse(ui, msg, lparam) {
+                tabs::mouse(ui, msg, wparam, lparam);
+            }
+        }
+        WM_MOUSELEAVE => toolbar::mouse_left(ui),
         WM_CAPTURECHANGED => tabs::cancel_drag(),
         WM_ERASEBKGND => return 1,
         WM_SETTINGCHANGE if theme::is_theme_change(lparam) => theme::apply(ui),
@@ -390,6 +420,9 @@ unsafe fn command(ui: Ui, id: u16) {
             send(preview::window(), EM_SETSEL, 0, -1);
         }
         PREVIEW => tabs::toggle_preview(ui),
+        CTRL_U => command(ui, if tabs::active_is_markdown() { MD_UNDERLINE } else { DROP_CURSOR }),
+        MD_BOLD..=MD_RULE if GetFocus() != ui.edit() || !tabs::active_is_markdown() => {}
+        MD_BOLD..=MD_RULE => format_markdown(ui, id),
         NEW => tabs::open_blank(ui),
         CLOSE_TAB => tabs::close_active(ui),
         REOPEN_TAB => tabs::reopen_closed(ui),
@@ -497,6 +530,32 @@ unsafe fn command(ui: Ui, id: u16) {
             }
         }
     }
+}
+
+/// Escreve ou tira a sintaxe do Markdown nas linhas da seleção.
+unsafe fn format_markdown(ui: Ui, id: u16) {
+    let action = match id {
+        MD_BOLD => Action::Bold,
+        MD_ITALIC => Action::Italic,
+        MD_UNDERLINE => Action::Underline,
+        MD_STRIKE => Action::Strike,
+        MD_CODE => Action::Code,
+        MD_H1 => Action::Heading(1),
+        MD_H2 => Action::Heading(2),
+        MD_H3 => Action::Heading(3),
+        MD_BULLET => Action::Bullet,
+        MD_NUMBERED => Action::Numbered,
+        MD_TASK => Action::Task,
+        MD_QUOTE => Action::Quote,
+        MD_LINK => Action::Link,
+        MD_IMAGE => Action::Image,
+        MD_TABLE => Action::Table,
+        MD_CODE_BLOCK => Action::CodeBlock,
+        _ => Action::Rule,
+    };
+    let (lines, text, selection) = editor::lines_with_selection(ui.edit());
+    let edited = markup::apply(action, &text, selection.start as usize, selection.end as usize, "\r\n");
+    editor::replace_lines(ui.edit(), lines, &edited.text, edited.anchor, edited.caret);
 }
 
 // ---------- Arquivo ----------
@@ -671,8 +730,10 @@ unsafe fn status_rect(ui: Ui) -> RECT {
 
 unsafe fn layout(ui: Ui) {
     let status = status_rect(ui);
-    find::place(ui, tabs::strip_height(ui), status.right);
-    let top = tabs::strip_height(ui) + find::height(ui);
+    let bars = tabs::strip_height(ui) + toolbar::height(ui);
+    toolbar::place(ui);
+    find::place(ui, bars, status.right);
+    let top = bars + find::height(ui);
     MoveWindow(ui.edit(), 0, top, status.right, (status.top - top).max(0), 1);
     preview::place(ui, RECT { left: 0, top, right: status.right, bottom: status.top.max(top) });
     editor::set_margin(ui.edit(), scale(ui, 6));
@@ -744,8 +805,12 @@ unsafe fn paint(ui: Ui) {
     let dc = BeginPaint(ui.main, &mut paint);
     let font = status_font(ui);
     let old = SelectObject(dc, font);
-    if paint.rcPaint.top < tabs::strip_height(ui) {
+    let strip = tabs::strip_height(ui);
+    if paint.rcPaint.top < strip {
         tabs::paint(ui, dc);
+    }
+    if paint.rcPaint.top < strip + toolbar::height(ui) && paint.rcPaint.bottom > strip {
+        toolbar::paint(ui, dc);
     }
     // A animação das abas repinta só a parte de cima, sem recalcular esta.
     if paint.rcPaint.bottom > status_rect(ui).top {
@@ -876,6 +941,28 @@ unsafe fn create_menu() -> (HMENU, HMENU, HMENU) {
     for (id, eol) in (EOL..).zip(Eol::ALL) {
         item(eols, id, eol.label());
     }
+    separator(format);
+    let markdown = popup(format, "&Markdown");
+    item(markdown, MD_BOLD, "&Negrito\tCtrl+B");
+    item(markdown, MD_ITALIC, "&Itálico\tCtrl+I");
+    item(markdown, MD_UNDERLINE, "&Sublinhado\tCtrl+U");
+    item(markdown, MD_STRIKE, "&Tachado");
+    item(markdown, MD_CODE, "&Código no meio do texto");
+    separator(markdown);
+    item(markdown, MD_H1, "Título &1");
+    item(markdown, MD_H2, "Título &2");
+    item(markdown, MD_H3, "Título &3");
+    separator(markdown);
+    item(markdown, MD_BULLET, "&Lista");
+    item(markdown, MD_NUMBERED, "Lista &numerada");
+    item(markdown, MD_TASK, "Lista de t&arefas");
+    item(markdown, MD_QUOTE, "Ci&tação");
+    separator(markdown);
+    item(markdown, MD_LINK, "Lin&k\tCtrl+K");
+    item(markdown, MD_IMAGE, "I&magem");
+    item(markdown, MD_TABLE, "Ta&bela");
+    item(markdown, MD_CODE_BLOCK, "Bloco de &código");
+    item(markdown, MD_RULE, "Linha &horizontal");
 
     let view = popup(bar, "E&xibir");
     let zoom = popup(view, "&Zoom");
@@ -924,6 +1011,9 @@ unsafe fn update_menu(ui: Ui, menu: HMENU) {
         enable(id, writable);
     }
     enable(PREVIEW, tabs::with(|tab| tab.is_markdown()));
+    for id in MD_BOLD..=MD_RULE {
+        enable(id, writable && tabs::active_is_markdown());
+    }
     check(PREVIEW, tabs::previewing());
     enable(REOPEN_TAB, tabs::can_reopen());
     enable(RELOAD, tabs::with(|tab| tab.path.is_some()));

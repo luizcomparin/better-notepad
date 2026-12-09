@@ -17,6 +17,7 @@
 | Sem Copilot | O alvo é o Bloco de Notas clássico, com abas e sessão |
 | Visão formatada do Markdown num RichEdit, e não num navegador embutido (WebView2) | O RichEdit já vem no Windows: +2,5 MB de RAM e abre na hora, contra 80 a 120 MB e meio segundo. O preço: imagens viram link e o layout é mais simples. Escolha do usuário |
 | `pulldown-cmark` para ler o Markdown | Segue o CommonMark, sem dependências pesadas; acrescentou 0,25 MB ao `.exe` |
+| Barra de formatação só no Markdown | Um `.txt` não guarda formatação: o negrito sumiria ao salvar. Decidido com o usuário; `.rtf` com texto rico de verdade ficou como ideia |
 | Cores do Markdown feitas por nós, e não pelo Lexilla | O Lexilla traria todos os lexers do Scintilla por causa de um. O nosso é uma função testável em `markdown.rs` |
 | Gravar no próprio arquivo, sem arquivo temporário | Preserva permissões e links. O espaço é reservado antes, para disco cheio não destruir o conteúdo |
 
@@ -62,7 +63,7 @@
 
 ## Build
 
-- A comdlg32 e a shell32 são carregadas sob demanda (`/DELAYLOAD`). O ganho na abertura não foi comprovado.
+- A comdlg32, a shell32 e a comctl32 são carregadas sob demanda (`/DELAYLOAD`). O ganho na abertura não foi comprovado. A comctl32 só é usada pelas dicas da barra do Markdown.
 - `LoadImageW` recebe o número do ícone como ponteiro, com `without_provenance(1)`. Trocar por `ptr::dangling::<u16>()`, como o clippy sugere para `1 as *const u16`, daria 2 e quebraria o ícone.
 - **"Acesso negado" ao compilar em release:** o usuário está com o app aberto. Não o feche: mova `target/release/better-notepad.exe` para outra pasta (o Windows permite mover um `.exe` em uso) e compile de novo.
 - Compilar exige o Build Tools da Microsoft, com o componente de C++ e o SDK do Windows.
@@ -84,5 +85,6 @@ Medido em dezembro de 2026, num i7-13620H com Windows 11:
 - **O usuário pode estar com o app aberto.** Encerre só os processos que você iniciou, nunca pelo nome.
 - **Automação:** envie `WM_COMMAND` com o ID do comando. Use `PostMessage` quando ele abrir um diálogo, porque `SendMessage` ficaria preso. Para preencher campos de outro processo use `WM_SETTEXT`; `SetDlgItemText` não funciona. Capture a janela com `PrintWindow` e a opção 2. Ele **força o redesenho**, então não serve para verificar se a tela se atualiza sozinha: nesse caso, deixe a janela por cima e copie a tela (`CopyFromScreen`) só na área dela.
 - **Editor em testes automáticos:** crie um editor invisível com `editor::create(null_mut(), WS_POPUP)`, como em `editor.rs`.
+- **Hover em testes:** `TrackMouseEvent` avisa na hora que o mouse saiu, porque o cursor de verdade não está na janela. O destaque dos botões ao passar o mouse não aparece em capturas feitas por script.
 - **Não mande ponteiros para outro processo.** Mensagens como `EM_FINDTEXTW` e `EM_POSFROMCHAR` enviadas de um script levam um endereço que só existe no script: o app lê memória inválida e fecha (código 0xC000041D). Para clicar num link da visão formatada, use coordenadas da tela, ou teste dentro do processo, como em `preview.rs`.
 - **Impressão:** com `PDF_TESTE` apontando para um arquivo de saída, `cargo test -- --ignored` gera um PDF real.

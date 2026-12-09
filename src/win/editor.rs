@@ -302,6 +302,28 @@ pub unsafe fn select(edit: HWND, range: Range) {
     send(edit, SCI_SETSEL, range.start as usize, range.end);
 }
 
+/// Linhas inteiras que contêm a seleção principal (sem a quebra da última), seu texto
+/// interno e a seleção contada a partir delas.
+pub unsafe fn lines_with_selection(edit: HWND) -> (Range, String, Range) {
+    let selection = selection(edit);
+    let first = send(edit, SCI_LINEFROMPOSITION, selection.start as usize, 0);
+    let last = send(edit, SCI_LINEFROMPOSITION, selection.end as usize, 0);
+    let lines = Range {
+        start: send(edit, SCI_POSITIONFROMLINE, first as usize, 0),
+        end: send(edit, SCI_GETLINEENDPOSITION, last as usize, 0),
+    };
+    let text = String::from_utf8_lossy(&bytes(edit, lines)).into_owned();
+    let relative = Range { start: selection.start - lines.start, end: selection.end - lines.start };
+    (lines, text, relative)
+}
+
+/// Troca `lines` por `text` num só passo de desfazer e seleciona de `anchor` a `caret`,
+/// contados a partir do começo de `lines`.
+pub unsafe fn replace_lines(edit: HWND, lines: Range, text: &str, anchor: usize, caret: usize) {
+    one_step(edit, || replace(edit, lines, text.as_bytes()));
+    send(edit, SCI_SETSEL, lines.start as usize + anchor, (lines.start as usize + caret) as isize);
+}
+
 pub unsafe fn selected_text(edit: HWND) -> String {
     to_external(&bytes(edit, selection(edit)))
 }
@@ -557,6 +579,25 @@ impl Query<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn markdown_formatting_is_one_undo_step() {
+        use crate::markup::{apply, Action};
+        unsafe {
+            let edit = create(null_mut(), WS_POPUP);
+            set_text(edit, "a\nbc d\ne");
+            select(edit, Range { start: 3, end: 5 });
+            let (lines, text, selection) = lines_with_selection(edit);
+            assert_eq!((lines, text.as_str(), selection), (Range { start: 3, end: 7 }, "bc d", Range { start: 0, end: 2 }));
+            let edited = apply(Action::Bold, &text, 0, 2, "\r\n");
+            replace_lines(edit, lines, &edited.text, edited.anchor, edited.caret);
+            assert_eq!(get_text(edit), "a\n**bc** d\ne");
+            assert_eq!(selected_text(edit), "bc");
+            send(edit, SCI_UNDO, 0, 0);
+            assert_eq!(get_text(edit), "a\nbc d\ne");
+            DestroyWindow(edit);
+        }
+    }
 
     /// Editor invisível, destruído junto com a thread do teste.
     unsafe fn editor(text: &str) -> HWND {
