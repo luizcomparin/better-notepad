@@ -1,5 +1,5 @@
-//! Arrastar arquivos para a janela. O RichEdit já recebe textos arrastados e recusaria (ou
-//! embutiria) arquivos; por isso ficamos na frente dele e só repassamos o que não é arquivo.
+//! Arrastar arquivos para a janela. O editor já recebe textos arrastados, mas
+//! trataria um arquivo como texto com o caminho dele; por isso ficamos na frente dele e só repassamos o que não é arquivo.
 
 use super::session::WM_OPEN_PATH;
 use std::cell::Cell;
@@ -39,7 +39,7 @@ static VTABLE: DropTargetVtbl = DropTargetVtbl { query_interface, add_ref, relea
 struct Target {
     vtable: *const DropTargetVtbl,
     references: Cell<u32>,
-    /// O receptor original do RichEdit; pode ser nulo.
+    /// O receptor original do editor; pode ser nulo.
     inner: Object,
     main: HWND,
     /// O que está sendo arrastado agora são arquivos.
@@ -232,7 +232,7 @@ mod tests {
     fn dropped_file_is_opened() {
         unsafe {
             let edit = editor::create(null_mut(), WS_POPUP);
-            assert!(!GetPropW(edit, w!("OleDropTargetInterface")).is_null(), "o RichEdit não registrou receptor");
+            assert!(!GetPropW(edit, w!("OleDropTargetInterface")).is_null(), "o editor não registrou receptor");
             install(edit, edit);
             let target = GetPropW(edit, w!("OleDropTargetInterface"));
             assert!(std::ptr::eq(vtable(target), &VTABLE));

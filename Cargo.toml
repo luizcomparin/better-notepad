@@ -40,4 +40,5 @@ strip = true
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
 
 [build-dependencies]
+cc = "1"
 embed-resource = "3.0.12"

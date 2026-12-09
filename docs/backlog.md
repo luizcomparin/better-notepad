@@ -8,8 +8,6 @@ Pedido pelo usuário para registrar e fazer depois:
 
 - **Instalação de verdade.** Hoje o app roda de `target/release`, e um `cargo clean` apagaria o `.exe` em uso. Copiar para uma pasta fixa, com atalho no Menu Iniciar e a opção de abrir `.txt` com ele.
 
-- **Atalhos de edição do VS Code** (selecionar ocorrências iguais com Ctrl+D, mover linha etc.). Proposta em avaliação com o usuário: trocar o RichEdit pelo Scintilla, que já traz vários cursores. O RichEdit só aceita um cursor.
-
 ## A conferir
 
 Implementado, mas nunca testado no app real:
@@ -19,6 +17,8 @@ Implementado, mas nunca testado no app real:
 - Arrastar arquivos a partir do Explorer (há teste automático simulando) e arrastar texto dentro do editor.
 - Menu de arquivos recentes e nome sugerido ao salvar uma aba sem arquivo.
 - Atalhos da barra de busca: Alt+C, Alt+W, Shift+Enter, Ctrl+Enter e Tab.
+- Vários cursores e comandos de linha pelo teclado (as funções têm teste automático), Alt + arrastar para seleção em coluna e Ctrl + clique para novo cursor.
+- Digitação por IME (japonês, chinês) e painel de emojis.
 - Atalhos de teclado, menu do botão direito e zoom com Ctrl + roda.
 - Monitores com escalas diferentes e modo de alto contraste.
 - Desligar o Windows com o app aberto.
@@ -31,6 +31,8 @@ Implementado, mas nunca testado no app real:
 - O histórico de desfazer se perde ao fechar a aba ou o app; o texto volta, os passos não.
 - Abas fechadas só podem ser reabertas enquanto a janela estiver aberta.
 - "ANSI" é sempre Windows-1252, mesmo em Windows de outro idioma.
+- Emojis aparecem em preto e branco.
+- Editar texto da direita para a esquerda (hebraico, árabe) é limitado no Scintilla com GDI.
 - UTF-16 sem BOM costuma ser recusado como binário.
 - Arquivos com fim de linha misto são uniformizados ao salvar (a barra de status avisa).
 - Programas que esperam o editor fechar (como o `git commit`) não funcionam se já houver uma janela aberta: o arquivo vira aba e o processo termina na hora.
@@ -50,6 +52,8 @@ Implementado, mas nunca testado no app real:
 **Interface**
 - Diálogos no tema escuro.
 - Contador de ocorrências na barra de busca.
+- Números de linha (o Scintilla já tem).
+- Emojis coloridos, com DirectWrite; medir o custo antes.
 - Opção de começar sem restaurar a sessão.
 
 **Distribuição**
@@ -60,4 +64,3 @@ Implementado, mas nunca testado no app real:
 
 **Desempenho**
 - Processo em segundo plano, para abertura instantânea.
-- Abertura mais rápida de arquivos grandes.

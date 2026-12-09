@@ -1,4 +1,4 @@
-//! Interface nativa do Windows. O RichEdit usa '\r' entre linhas; o resto do app usa '\n'.
+//! Interface nativa do Windows: janela, mensagens, comandos e menus.
 
 mod drop;
 mod editor;
@@ -10,7 +10,7 @@ mod tabs;
 mod theme;
 
 use crate::document::{self, Encoding, Eol};
-use crate::richedit::*;
+use crate::scintilla::*;
 use editor::Font;
 use std::cell::Cell;
 use std::ffi::OsString;
@@ -32,6 +32,8 @@ use tabs::Disk;
 use theme::Theme;
 
 const APP_NAME: &str = "Better Notepad";
+/// Enviada pela própria janela depois que o texto muda.
+const WM_TEXT_CHANGED: u32 = WM_APP + 1; // WM_APP é session::WM_OPEN_PATH
 const STATUS_TIMER: usize = 1;
 const DISK_TIMER: usize = 3; // 2 é session::AUTOSAVE_TIMER; 4, tabs::ANIMATION_TIMER
 
@@ -63,6 +65,19 @@ const FIND_NEXT: u16 = 209;
 const FIND_PREVIOUS: u16 = 210;
 const REPLACE: u16 = 211;
 const GO_TO: u16 = 212;
+const NEXT_MATCH: u16 = 220;
+const ALL_MATCHES: u16 = 221;
+const DROP_CURSOR: u16 = 222;
+const CURSOR_UP: u16 = 223;
+const CURSOR_DOWN: u16 = 224;
+const MOVE_UP: u16 = 225;
+const MOVE_DOWN: u16 = 226;
+const DUPLICATE_UP: u16 = 227;
+const DUPLICATE_DOWN: u16 = 228;
+const DELETE_LINE: u16 = 229;
+const SELECT_LINE: u16 = 230;
+const LINE_BELOW: u16 = 231;
+const LINE_ABOVE: u16 = 232;
 const WRAP: u16 = 300;
 const CHOOSE_FONT: u16 = 301;
 const ENCODING: u16 = 310; // + índice em Encoding::ALL
@@ -93,6 +108,8 @@ thread_local! {
     static FONT: Cell<Font> = Cell::new(Font::default());
     static ZOOM: Cell<i32> = const { Cell::new(100) };
     static WHEEL: Cell<i32> = const { Cell::new(0) };
+    /// Já há um WM_TEXT_CHANGED na fila.
+    static CHANGED: Cell<bool> = const { Cell::new(false) };
 }
 
 pub fn run() {
@@ -181,6 +198,19 @@ pub fn run() {
             key(FCONTROL, b'A' as u16, SELECT_ALL),
             key(0, VK_F5, DATE_TIME),
             key(FCONTROL, b'P' as u16, PRINT),
+            key(FCONTROL, b'D' as u16, NEXT_MATCH),
+            key(FCONTROL | FSHIFT, b'L' as u16, ALL_MATCHES),
+            key(FCONTROL, b'U' as u16, DROP_CURSOR),
+            key(FCONTROL | FALT, VK_UP, CURSOR_UP),
+            key(FCONTROL | FALT, VK_DOWN, CURSOR_DOWN),
+            key(FALT, VK_UP, MOVE_UP),
+            key(FALT, VK_DOWN, MOVE_DOWN),
+            key(FALT | FSHIFT, VK_UP, DUPLICATE_UP),
+            key(FALT | FSHIFT, VK_DOWN, DUPLICATE_DOWN),
+            key(FCONTROL | FSHIFT, b'K' as u16, DELETE_LINE),
+            key(FCONTROL, b'L' as u16, SELECT_LINE),
+            key(FCONTROL, VK_RETURN, LINE_BELOW),
+            key(FCONTROL | FSHIFT, VK_RETURN, LINE_ABOVE),
             key(FCONTROL, b'F' as u16, FIND),
             key(0, VK_F3, FIND_NEXT),
             key(FSHIFT, VK_F3, FIND_PREVIOUS),
@@ -203,8 +233,8 @@ pub fn run() {
                 || TranslateAcceleratorW(main, table, &msg) != 0
                 || find::navigate(&msg);
             if !handled {
-                if msg.hwnd == ui.edit() {
-                    editor::split_typing(msg.hwnd, &msg);
+                if msg.hwnd == ui.edit() && !editor::before_key(msg.hwnd, &msg) {
+                    continue;
                 }
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
@@ -241,12 +271,25 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             SetWindowPos(hwnd, null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
         }
         WM_COMMAND if lparam == 0 => command(ui, wparam as u16),
-        WM_COMMAND if lparam == ui.edit() as isize && (wparam >> 16) as u32 == EN_CHANGE => {
-            tabs::touch(ui);
-            SetTimer(hwnd, STATUS_TIMER, 30, None);
+        WM_NOTIFY => {
+            let notice = &*(lparam as *const NMHDR);
+            match notice.code {
+                SCN_MODIFIED => {
+                    tabs::mark_dirty(notice.hwndFrom);
+                    // Uma operação pode mudar o texto milhares de vezes: um aviso só, no fim.
+                    if !CHANGED.replace(true) {
+                        PostMessageW(hwnd, WM_TEXT_CHANGED, 0, 0);
+                    }
+                }
+                SCN_UPDATEUI => {
+                    SetTimer(hwnd, STATUS_TIMER, 30, None);
+                }
+                _ => {}
+            }
         }
-        WM_NOTIFY if (*(lparam as *const NMHDR)).code == EN_SELCHANGE => {
-            SetTimer(hwnd, STATUS_TIMER, 30, None);
+        WM_TEXT_CHANGED => {
+            CHANGED.set(false);
+            tabs::touch(ui);
         }
         WM_TIMER if wparam == STATUS_TIMER => {
             KillTimer(hwnd, STATUS_TIMER);
@@ -342,28 +385,41 @@ unsafe fn command(ui: Ui, id: u16) {
             send(ui.main, WM_CLOSE, 0, 0);
         }
         UNDO => {
-            send(ui.edit(), EM_UNDO, 0, 0);
+            send(ui.edit(), SCI_UNDO, 0, 0);
         }
         REDO => {
-            send(ui.edit(), EM_REDO, 0, 0);
+            send(ui.edit(), SCI_REDO, 0, 0);
         }
         CUT => {
-            send(ui.edit(), WM_CUT, 0, 0);
+            send(ui.edit(), SCI_CUTALLOWLINE, 0, 0);
         }
         COPY => {
-            send(ui.edit(), WM_COPY, 0, 0);
+            send(ui.edit(), SCI_COPYALLOWLINE, 0, 0);
         }
         PASTE => {
-            send(ui.edit(), WM_PASTE, 0, 0);
+            send(ui.edit(), SCI_PASTE, 0, 0);
         }
         DELETE => {
-            send(ui.edit(), WM_CLEAR, 0, 0);
+            send(ui.edit(), SCI_CLEAR, 0, 0);
         }
         SELECT_ALL => {
-            // Sem rolar até o fim, como no Bloco de Notas.
-            let all = CHARRANGE { cpMin: 0, cpMax: -1 };
-            send(ui.edit(), EM_EXSETSEL, 0, &raw const all as isize);
+            send(ui.edit(), SCI_SELECTALL, 0, 0);
         }
+        // Os atalhos valem na janela toda; com o foco na barra de busca, não devem mexer no texto.
+        NEXT_MATCH..=LINE_ABOVE if GetFocus() != ui.edit() => {}
+        NEXT_MATCH => editor::add_next_match(ui.edit()),
+        ALL_MATCHES => editor::select_all_matches(ui.edit()),
+        DROP_CURSOR => editor::drop_last_cursor(ui.edit()),
+        CURSOR_UP => editor::add_cursor(ui.edit(), false),
+        CURSOR_DOWN => editor::add_cursor(ui.edit(), true),
+        MOVE_UP => editor::move_lines(ui.edit(), false),
+        MOVE_DOWN => editor::move_lines(ui.edit(), true),
+        DUPLICATE_UP => editor::duplicate_lines(ui.edit(), false),
+        DUPLICATE_DOWN => editor::duplicate_lines(ui.edit(), true),
+        DELETE_LINE => editor::delete_lines(ui.edit()),
+        SELECT_LINE => editor::select_line(ui.edit()),
+        LINE_BELOW => editor::insert_line(ui.edit(), true),
+        LINE_ABOVE => editor::insert_line(ui.edit(), false),
         DATE_TIME => {
             editor::insert(ui.edit(), &date_time());
         }
@@ -373,7 +429,7 @@ unsafe fn command(ui: Ui, id: u16) {
         FIND_NEXT => find::repeat(ui, true),
         FIND_PREVIOUS => find::repeat(ui, false),
         REPLACE => find::open(ui, true),
-        GO_TO => goto::go_to_line(ui, editor::caret_position(ui.edit(), WRAPPED.get()).0),
+        GO_TO => goto::go_to_line(ui, editor::caret_position(ui.edit()).0),
         CHOOSE_FONT => choose_font(ui),
         ZOOM_IN => set_zoom(ui, ZOOM.get() + 10),
         ZOOM_OUT => set_zoom(ui, ZOOM.get() - 10),
@@ -401,7 +457,7 @@ unsafe fn command(ui: Ui, id: u16) {
             }
             if format != tabs::format() {
                 tabs::with(|tab| tab.format = format);
-                send(ui.edit(), EM_SETMODIFY, 1, 0);
+                editor::force_modified(ui.edit());
                 tabs::touch(ui);
                 update_status(ui);
             }
@@ -425,7 +481,7 @@ unsafe fn open_recent(ui: Ui, index: usize) {
 
 unsafe fn reload(ui: Ui) {
     let question = "Descartar as alterações desta aba e recarregar o arquivo do disco?";
-    let modified = send(ui.edit(), EM_GETMODIFY, 0, 0) != 0;
+    let modified = editor::is_modified(ui.edit());
     if modified && message(ui.main, question, MB_ICONWARNING | MB_OKCANCEL) != IDOK {
         return;
     }
@@ -478,7 +534,7 @@ unsafe fn save(ui: Ui, ask_path: bool) -> bool {
         tab.disk = Disk::Same;
     });
     session::add_recent(&saved_path);
-    send(ui.edit(), EM_SETMODIFY, 0, 0);
+    editor::set_saved(ui.edit());
     tabs::touch(ui);
     update_status(ui);
     session::persist(ui);
@@ -487,7 +543,7 @@ unsafe fn save(ui: Ui, ask_path: bool) -> bool {
 
 /// Oferece salvar as alterações. `false` significa que a ação deve ser cancelada.
 unsafe fn confirm_discard(ui: Ui) -> bool {
-    if send(ui.edit(), EM_GETMODIFY, 0, 0) == 0 {
+    if !editor::is_modified(ui.edit()) {
         return true;
     }
     let question = format!("Deseja salvar as alterações em {}?", tabs::with(|tab| tab.name()));
@@ -550,8 +606,7 @@ unsafe fn layout(ui: Ui) {
     find::place(ui, tabs::strip_height(ui), status.right);
     let top = tabs::strip_height(ui) + find::height(ui);
     MoveWindow(ui.edit(), 0, top, status.right, (status.top - top).max(0), 1);
-    let margin = scale(ui, 6) as isize;
-    send(ui.edit(), EM_SETMARGINS, (EC_LEFTMARGIN | EC_RIGHTMARGIN) as usize, margin | margin << 16);
+    editor::set_margin(ui.edit(), scale(ui, 6));
     InvalidateRect(ui.main, null(), 0);
 }
 
@@ -559,7 +614,7 @@ unsafe fn set_zoom(ui: Ui, percent: i32) {
     let percent = percent.clamp(10, 500);
     ZOOM.set(percent);
     for edit in tabs::edits() {
-        send(edit, EM_SETZOOM, percent as usize, 100);
+        theme::style_text(edit);
     }
     update_status(ui);
 }
@@ -589,13 +644,13 @@ unsafe fn choose_font(ui: Ui) {
         font.decipoints = dialog.iPointSize;
         FONT.set(font);
         for edit in tabs::edits() {
-            theme::style_editor(edit, &font);
+            theme::style_text(edit);
         }
     }
 }
 
 unsafe fn update_title(ui: Ui) {
-    let mark = if send(ui.edit(), EM_GETMODIFY, 0, 0) != 0 { "*" } else { "" };
+    let mark = if editor::is_modified(ui.edit()) { "*" } else { "" };
     SetWindowTextW(ui.main, wide(&format!("{mark}{} - {APP_NAME}", tabs::with(|tab| tab.name()))).as_ptr());
     InvalidateRect(ui.main, null(), 0);
 }
@@ -632,7 +687,7 @@ unsafe fn paint(ui: Ui) {
 }
 
 unsafe fn paint_status(ui: Ui, dc: HDC) {
-    let (line, column) = editor::caret_position(ui.edit(), WRAPPED.get());
+    let (line, column) = editor::caret_position(ui.edit());
     let format = tabs::format();
     let eol = if format.mixed_eol {
         format!("Misto, salva como {}", format.eol.label())
@@ -722,6 +777,23 @@ unsafe fn create_menu() -> (HMENU, HMENU, HMENU) {
     item(edit, SELECT_ALL, "&Selecionar tudo\tCtrl+A");
     item(edit, DATE_TIME, "&Hora/Data\tF5");
 
+    separator(edit);
+    let lines = popup(edit, "Lin&has");
+    item(lines, MOVE_UP, "Mover para &cima\tAlt+↑");
+    item(lines, MOVE_DOWN, "Mover para &baixo\tAlt+↓");
+    item(lines, DUPLICATE_UP, "Duplicar acima\tShift+Alt+↑");
+    item(lines, DUPLICATE_DOWN, "&Duplicar abaixo\tShift+Alt+↓");
+    item(lines, DELETE_LINE, "&Excluir linha\tCtrl+Shift+K");
+    item(lines, SELECT_LINE, "&Selecionar linha\tCtrl+L");
+    item(lines, LINE_BELOW, "&Inserir linha abaixo\tCtrl+Enter");
+    item(lines, LINE_ABOVE, "Inserir linha &acima\tCtrl+Shift+Enter");
+    let cursors = popup(edit, "&Vários cursores");
+    item(cursors, NEXT_MATCH, "Selecionar &próxima ocorrência\tCtrl+D");
+    item(cursors, ALL_MATCHES, "Selecionar &todas as ocorrências\tCtrl+Shift+L");
+    item(cursors, CURSOR_UP, "Cursor na linha de &cima\tCtrl+Alt+↑");
+    item(cursors, CURSOR_DOWN, "Cursor na linha de &baixo\tCtrl+Alt+↓");
+    item(cursors, DROP_CURSOR, "&Desfazer último cursor\tCtrl+U");
+
     let format = popup(bar, "&Formatar");
     item(format, WRAP, "&Quebra automática de linha");
     item(format, CHOOSE_FONT, "F&onte...");
@@ -772,13 +844,10 @@ unsafe fn update_menu(ui: Ui, menu: HMENU) {
     let check = |id: u16, on: bool| {
         CheckMenuItem(menu, id as u32, MF_BYCOMMAND | if on { MF_CHECKED } else { MF_UNCHECKED });
     };
-    let sel = editor::selection(ui.edit());
-    for id in [CUT, COPY, DELETE] {
-        enable(id, sel.cpMin != sel.cpMax);
-    }
-    enable(UNDO, send(ui.edit(), EM_CANUNDO, 0, 0) != 0);
-    enable(REDO, send(ui.edit(), EM_CANREDO, 0, 0) != 0);
-    enable(PASTE, send(ui.edit(), EM_CANPASTE, 0, 0) != 0);
+    enable(DELETE, !editor::selection(ui.edit()).is_empty());
+    enable(UNDO, send(ui.edit(), SCI_CANUNDO, 0, 0) != 0);
+    enable(REDO, send(ui.edit(), SCI_CANREDO, 0, 0) != 0);
+    enable(PASTE, send(ui.edit(), SCI_CANPASTE, 0, 0) != 0);
     enable(REOPEN_TAB, tabs::can_reopen());
     enable(RELOAD, tabs::with(|tab| tab.path.is_some()));
     check(WRAP, WRAPPED.get());

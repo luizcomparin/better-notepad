@@ -1,4 +1,28 @@
+fn build_scintilla() {
+    let root = std::path::Path::new("third_party/scintilla");
+    println!("cargo:rerun-if-changed={}", root.display());
+    let mut build = cc::Build::new();
+    build.cpp(true).std("c++20").define("NO_CXX11_REGEX", None).define("NDEBUG", None).warnings(false);
+    build.flag_if_supported("/utf-8").flag_if_supported("/EHsc");
+    for dir in ["include", "src", "win32"] {
+        build.include(root.join(dir));
+    }
+    for dir in ["src", "win32"] {
+        for entry in std::fs::read_dir(root.join(dir)).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "cxx") {
+                build.file(path);
+            }
+        }
+    }
+    build.compile("scintilla");
+    for lib in ["user32", "gdi32", "imm32", "ole32", "oleaut32", "advapi32"] {
+        println!("cargo:rustc-link-lib={lib}");
+    }
+}
+
 fn main() {
+    build_scintilla();
     println!("cargo:rerun-if-changed=app.manifest");
     println!("cargo:rerun-if-changed=icon.ico");
     embed_resource::compile("app.rc", embed_resource::NONE).manifest_required().unwrap();

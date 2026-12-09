@@ -1,7 +1,6 @@
 //! Diálogo de ir para linha.
 
 use super::{editor, message, send, Ui};
-use crate::richedit::CHARRANGE;
 use std::cell::Cell;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::*;
@@ -17,13 +16,11 @@ thread_local! {
 }
 
 pub unsafe fn go_to_line(ui: Ui, current: usize) {
-    let starts = editor::line_starts(ui.edit());
-    LINES.set((current, starts.len()));
+    LINES.set((current, editor::line_count(ui.edit())));
     let template = go_to_template();
     let line = DialogBoxIndirectParamW(null_mut(), template.as_ptr().cast(), ui.main, Some(go_to_proc), 0);
     if line > 0 {
-        let start = starts[line as usize - 1];
-        editor::select(ui.edit(), CHARRANGE { cpMin: start, cpMax: start });
+        editor::go_to_line(ui.edit(), line as usize);
     }
 }
 

@@ -11,23 +11,23 @@ Ponto de partida para agentes que vão mexer no Better Notepad.
 | Arquivo | Leia quando |
 |---|---|
 | [arquitetura.md](arquitetura.md) | For mexer em qualquer parte: módulos, fluxos principais e regras que não podem ser quebradas |
-| [notas.md](notas.md) | For tocar em RichEdit, Win32, banco, build ou testes: decisões e armadilhas já descobertas |
+| [notas.md](notas.md) | For tocar em Scintilla, Win32, banco, build ou testes: decisões e armadilhas já descobertas |
 | [backlog.md](backlog.md) | For escolher o que fazer, ou quiser saber se uma limitação já é conhecida |
 
 ## O projeto
 
 Substituto do Bloco de Notas do Windows, o mais leve possível. A leveza é a prioridade: ela decide empates entre soluções.
 
-- **Stack:** Rust, Win32 nativo (`windows-sys`), RichEdit em modo texto puro, SQLite embutido (`rusqlite`).
+- **Stack:** Rust, Win32 nativo (`windows-sys`), editor [Scintilla](https://scintilla.org) compilado junto, SQLite embutido (`rusqlite`).
 - **Plataforma:** Windows 11 x64. Linux e Mac são desejáveis no futuro.
 - **Idioma:** interface, comentários, commits e documentação em português; identificadores em inglês.
-- **Estado (dezembro de 2026):** v1 completa (paridade com o Bloco de Notas clássico, abas e sessão). Etapa 4, das modificações pedidas pelo usuário, em andamento: conforto nas abas, arquivos e barra de busca prontos; instalação pendente (ver [backlog.md](backlog.md)).
+- **Estado (dezembro de 2026):** v1 completa (paridade com o Bloco de Notas clássico, abas e sessão). Etapa 4, das modificações pedidas pelo usuário, em andamento: conforto nas abas, arquivos e barra de busca e atalhos de edição do VS Code prontos; instalação pendente (ver [backlog.md](backlog.md)).
 
 | | Meta | Última medição |
 |---|---|---|
 | Abertura | menos de 50 ms | cerca de 100 ms; 280 ms na primeira vez |
-| RAM | menos de 20 MB | 25 MB, sendo uns 4 MB privados |
-| `.exe` | até 3 MB | 1,6 MB |
+| RAM | menos de 20 MB | 19 MB, sendo uns 3 MB privados |
+| `.exe` | até 3 MB | 2,2 MB |
 
 O usuário achou a abertura rápida. A meta de 50 ms não foi atingida, e quase todo o tempo é do próprio Windows (ver [notas.md](notas.md#desempenho)).
 
@@ -37,9 +37,9 @@ O usuário achou a abertura rápida. A meta de 50 ms não foi atingida, e quase 
 |---|---|
 | `src/document.rs` | Codificações, fim de linha, leitura e gravação de arquivos. Portátil |
 | `src/store.rs` | Banco SQLite. Portátil |
-| `src/richedit.rs` | Trecho de `richedit.h` declarado à mão |
+| `src/scintilla.rs` | Trecho de `Scintilla.h` declarado à mão |
 | `src/win.rs` | Janela, mensagens, comandos, menus, salvar, barra de status |
-| `src/win/editor.rs` | Operações sobre um RichEdit: texto, seleção, busca, formato |
+| `src/win/editor.rs` | Operações sobre um editor: texto, desfazer, linhas, vários cursores, busca, estilo |
 | `src/win/tabs.rs` | Lista de abas, abrir/trocar/fechar/reabrir, mudanças no disco, barra de abas |
 | `src/win/session.rs` | Ligação com o banco, configurações, arquivos recentes, conversa entre janelas |
 | `src/win/find.rs` | Barra de localizar e substituir |
@@ -47,6 +47,7 @@ O usuário achou a abertura rápida. A meta de 50 ms não foi atingida, e quase 
 | `src/win/drop.rs` | Arrastar arquivos para a janela |
 | `src/win/print.rs` | Impressão e configuração de página |
 | `src/win/theme.rs` | Tema claro/escuro e menu escuro |
+| `third_party/scintilla` | Código do Scintilla 5.7.0, sem alterações |
 | `build.rs`, `app.rc`, `app.manifest`, `icon.ico` | Ícone, manifesto e opções do linker |
 | `.cargo/config.toml` | CRT estático, para o `.exe` rodar sem instalar nada |
 
@@ -57,6 +58,7 @@ O usuário achou a abertura rápida. A meta de 50 ms não foi atingida, e quase 
 | Criar um comando de menu ou atalho | `win.rs`: constante do ID, `command`, `create_menu` e a lista `accels` em `run`; `update_menu` se ele puder ficar marcado ou desabilitado |
 | Criar uma configuração lembrada | `session.rs`: `load_settings` e `save_settings` |
 | Guardar algo novo por aba | `Tab` e `snapshot` em `tabs.rs`; `SavedTab` e a tabela `tabs` em `store.rs` (o banco do usuário já existe: ver [notas.md](notas.md#banco)) |
+| Criar um comando de edição | `editor.rs`, como um só passo de desfazer (`one_step`); depois, como qualquer comando de menu. Os IDs de `NEXT_MATCH` a `LINE_ABOVE` só agem com o foco no editor |
 | Mudar a busca | `find.rs` para a barra e suas teclas; `Query` em `editor.rs` para a busca em si |
 | Mudar cores | `theme.rs`: `DARK_COLORS` e `colors` |
 | Suportar outra codificação | `document.rs`: `Encoding`, sempre no fim de `ALL` (o banco guarda o índice) |

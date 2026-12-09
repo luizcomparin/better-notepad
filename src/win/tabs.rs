@@ -1,12 +1,11 @@
 //! Abas: cada uma tem seu editor, criado só quando ela é aberta pela primeira vez.
 
 use super::drop;
-use super::editor;
+use super::editor::{self, Range};
 use super::session;
 use super::theme;
-use super::{confirm_discard, layout, message, scale, send, update_title, wide, Ui, FONT, WRAPPED, ZOOM};
+use super::{confirm_discard, layout, message, scale, send, update_title, wide, Ui, WRAPPED};
 use crate::document::{self, Format, Stamp};
-use crate::richedit::*;
 use crate::store::{Arrangement, SavedTab};
 use std::cell::{Cell, RefCell};
 use std::io;
@@ -16,7 +15,6 @@ use std::ptr::null_mut;
 use std::time::Instant;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
-use windows_sys::Win32::UI::Controls::{EM_EMPTYUNDOBUFFER, EM_GETMODIFY, EM_SETMODIFY};
 use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, ReleaseCapture, SetCapture, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -35,7 +33,7 @@ pub struct Tab {
     /// Primeira linha do texto: é o nome das abas sem arquivo.
     title: String,
     pub disk: Disk,
-    /// Quanto texto as recargas já deixaram no histórico de desfazer, em unidades UTF-16.
+    /// Quanto texto as recargas já deixaram no histórico de desfazer, em bytes.
     reloaded: usize,
 }
 
@@ -161,8 +159,13 @@ unsafe fn labels() -> Vec<(String, bool)> {
         let drafted = |t: &Tab| t.pending.as_ref().is_some_and(|p| p.content.is_some());
         tabs.iter().map(|t| (t.name(), t.edit, drafted(t))).collect()
     });
-    let modified = |edit: HWND| !edit.is_null() && unsafe { send(edit, EM_GETMODIFY, 0, 0) } != 0;
+    let modified = |edit: HWND| !edit.is_null() && unsafe { editor::is_modified(edit) };
     tabs.into_iter().map(|(name, edit, drafted)| (name, drafted || modified(edit))).collect()
+}
+
+/// O texto de um editor mudou. Chamada no meio da alteração, então só anota.
+pub fn mark_dirty(edit: HWND) {
+    TABS.with_borrow_mut(|tabs| tabs.iter_mut().filter(|t| t.edit == edit).for_each(|t| t.dirty = true));
 }
 
 /// O conteúdo da aba ativa mudou: grava no banco daqui a pouco.
@@ -181,10 +184,8 @@ pub unsafe fn touch(ui: Ui) {
 unsafe fn create_editor(ui: Ui) -> HWND {
     let edit = editor::create(ui.main, WS_CHILD);
     drop::install(ui.main, edit);
-    theme::style_editor(edit, &FONT.get());
+    theme::style_editor(edit);
     editor::set_wrap(edit, WRAPPED.get());
-    send(edit, EM_SETZOOM, ZOOM.get() as usize, 100);
-    send(edit, EM_SETEVENTMASK, 0, (ENM_CHANGE | ENM_SELCHANGE) as isize);
     edit
 }
 
@@ -200,7 +201,7 @@ pub unsafe fn activate(ui: Ui, index: usize) {
     ACTIVE.set(index);
     EDIT.set(edit);
     if let Some(saved) = pending {
-        if let Err(e) = restore(ui, saved) {
+        if let Err(e) = restore(saved) {
             let name = with(|tab| tab.path.as_ref().map_or_else(String::new, |p| p.display().to_string()));
             message(ui.main, &format!("Não foi possível reabrir {name}.\n\n{e}"), MB_ICONWARNING);
             if let Some(index) = index_of(id) {
@@ -223,26 +224,26 @@ pub unsafe fn activate(ui: Ui, index: usize) {
 }
 
 /// Preenche a aba ativa com o que estava guardado no banco.
-unsafe fn restore(ui: Ui, saved: SavedTab) -> io::Result<()> {
+unsafe fn restore(saved: SavedTab) -> io::Result<()> {
     let path = with(|tab| tab.path.clone());
     match (saved.content, path) {
         (Some(content), _) => {
             editor::set_text(EDIT.get(), &content);
-            send(EDIT.get(), EM_SETMODIFY, 1, 0);
+            editor::force_modified(EDIT.get());
         }
-        (None, Some(path)) => match read(ui, &path) {
+        (None, Some(path)) => match read(&path) {
             // Caminho novo, que ainda não tinha sido salvo.
             Err(e) if e.kind() == io::ErrorKind::NotFound && saved.stamp.is_none() => {}
             result => result?,
         },
         (None, None) => {}
     }
-    editor::select(EDIT.get(), CHARRANGE { cpMin: saved.caret, cpMax: saved.caret });
+    editor::select(EDIT.get(), Range::caret((saved.caret as isize).min(editor::length(EDIT.get()) as isize)));
     Ok(())
 }
 
 /// Lê o arquivo para dentro da aba ativa.
-unsafe fn read(ui: Ui, path: &Path) -> io::Result<()> {
+unsafe fn read(path: &Path) -> io::Result<()> {
     let stamp = document::stamp(path);
     let (text, format) = document::read_file(path)?;
     with(|tab| {
@@ -252,11 +253,6 @@ unsafe fn read(ui: Ui, path: &Path) -> io::Result<()> {
         tab.disk = Disk::Same;
     });
     editor::set_text(EDIT.get(), &text);
-    // O RichEdit troca alguns caracteres raros (U+2028, U+2029, BEL).
-    if editor::get_text(EDIT.get()) != text {
-        let warning = "Este arquivo tem caracteres especiais que o editor não preserva. Se você salvar, eles serão alterados.";
-        message(ui.main, warning, MB_ICONWARNING);
-    }
     Ok(())
 }
 
@@ -272,7 +268,7 @@ pub unsafe fn open_blank(ui: Ui) {
 /// Aba vazia e sem arquivo, que pode ser reaproveitada.
 unsafe fn active_is_pristine() -> bool {
     let edit = EDIT.get();
-    !edit.is_null() && with(|tab| tab.path.is_none()) && send(edit, EM_GETMODIFY, 0, 0) == 0 && editor::length(edit) == 0
+    !edit.is_null() && with(|tab| tab.path.is_none()) && !editor::is_modified(edit) && editor::length(edit) == 0
 }
 
 fn find_path(path: &Path) -> Option<usize> {
@@ -292,7 +288,7 @@ pub unsafe fn open_path(ui: Ui, path: &Path) {
     if !reused {
         open_blank(ui);
     }
-    match read(ui, path) {
+    match read(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => {
             message(ui.main, &format!("Não foi possível abrir {}.\n\n{e}", path.display()), MB_ICONERROR);
             if !reused {
@@ -314,7 +310,7 @@ pub unsafe fn open_path(ui: Ui, path: &Path) {
 /// Acima disso, recarregar sozinho travaria a digitação.
 const MAX_AUTO_RELOAD: i64 = 2_000_000;
 /// 64 MB de histórico vindo só de recargas.
-const MAX_RELOAD_HISTORY: usize = 32 * 1024 * 1024;
+const MAX_RELOAD_HISTORY: usize = 64 * 1024 * 1024;
 
 /// Só discos locais: consultar uma rede fora do ar congelaria a janela.
 fn is_local(path: &Path) -> bool {
@@ -344,7 +340,7 @@ pub unsafe fn check_disk(ui: Ui, periodic: bool) {
     let after = match document::stamp(&path) {
         Some(on_disk) if on_disk == stamp => Disk::Same,
         Some(on_disk) => {
-            let unmodified = send(EDIT.get(), EM_GETMODIFY, 0, 0) == 0;
+            let unmodified = !editor::is_modified(EDIT.get());
             // Se a leitura falhar (arquivo em uso), tenta de novo na próxima vez.
             if unmodified && on_disk.size <= MAX_AUTO_RELOAD && reload(ui).is_ok() {
                 return;
@@ -360,7 +356,7 @@ pub unsafe fn check_disk(ui: Ui, periodic: bool) {
     with(|tab| tab.disk = after);
     if after == Disk::Deleted {
         // Esta aba passa a ser a única cópia: vira rascunho, guardado no banco.
-        send(EDIT.get(), EM_SETMODIFY, 1, 0);
+        editor::force_modified(EDIT.get());
         touch(ui);
     }
     update_title(ui);
@@ -385,7 +381,7 @@ pub unsafe fn reload(ui: Ui) -> io::Result<()> {
     });
     if total > MAX_RELOAD_HISTORY {
         // Um arquivo grande regravado sem parar por outro programa encheria a memória.
-        send(EDIT.get(), EM_EMPTYUNDOBUFFER, 0, 0);
+        editor::forget_history(EDIT.get());
         with(|tab| tab.reloaded = 0);
     }
     touch(ui);
@@ -434,8 +430,8 @@ unsafe fn remember_closed(index: usize) {
     let pending = TABS.with_borrow(|tabs| tabs[index].pending.clone());
     let mut tab = pending.unwrap_or(saved);
     if !edit.is_null() {
-        tab.caret = editor::selection(edit).cpMin;
-        if send(edit, EM_GETMODIFY, 0, 0) != 0 && editor::length(edit) > 0 {
+        tab.caret = editor::selection(edit).start as i32;
+        if editor::is_modified(edit) && editor::length(edit) > 0 {
             tab.content = Some(editor::get_text(edit));
         }
     }
@@ -531,11 +527,11 @@ pub unsafe fn snapshot() -> (Vec<SavedTab>, Arrangement) {
     let mut changed = Vec::new();
     for (edit, dirty, mut tab) in tabs {
         if !edit.is_null() {
-            tab.caret = editor::selection(edit).cpMin;
+            tab.caret = editor::selection(edit).start as i32;
         }
         arrangement.tabs.push((tab.id, tab.caret));
         if dirty && !edit.is_null() {
-            if send(edit, EM_GETMODIFY, 0, 0) != 0 {
+            if editor::is_modified(edit) {
                 tab.content = Some(editor::get_text(edit));
             }
             changed.push(tab);

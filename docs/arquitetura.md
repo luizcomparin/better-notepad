@@ -7,7 +7,7 @@ Cada janela é um processo, com uma única thread. Várias janelas compartilham 
 ```
 main.rs → win::run
             ├─ session ── store (SQLite)
-            ├─ tabs ───── editor (um RichEdit por aba) ── richedit
+            ├─ tabs ───── editor (um Scintilla por aba) ── scintilla
             │    └─────── document (arquivos)
             └─ find, goto, drop, print, theme
 ```
@@ -25,12 +25,13 @@ O estado da interface fica em `thread_local!`, perto de quem o usa. `Ui` é uma 
 4. As abas salvas entram na lista sem editor. Só a ativa é carregada; as demais, quando forem abertas (`Tab::pending`).
 
 **Edição**
-1. `EN_CHANGE` chama `tabs::touch`, que marca a aba como `dirty` e agenda a gravação.
+1. `SCN_MODIFIED` marca a aba como `dirty` e posta um único `WM_TEXT_CHANGED`, mesmo que a operação mude o texto milhares de vezes. Ele chama `tabs::touch`, que agenda a gravação.
 2. Em 2 s (15 s em textos acima de 2 milhões de caracteres), `session::persist` grava as abas alteradas. O prazo conta da primeira mudança, então digitar sem parar não adia a gravação.
 
 **Desfazer**
-- O histórico é o do próprio RichEdit, com 10.000 passos por aba, e vale enquanto a aba estiver aberta (pedido do usuário). Salvar, recarregar do disco, mudar fonte ou tema não podem apagá-lo.
-- `editor::split_typing`, chamado no loop de mensagens, separa a digitação em palavras e pausas de 1 s.
+- O histórico é o do próprio Scintilla, sem limite de passos, e vale enquanto a aba estiver aberta (pedido do usuário). Salvar, recarregar do disco, mudar fonte ou tema não podem apagá-lo.
+- O Scintilla compara com o ponto salvo, então desfazer até lá tira o "*" do título. Alterações que não são de texto (codificação, rascunho restaurado, arquivo excluído) usam `editor::force_modified`.
+- `editor::before_key`, chamado no loop de mensagens, separa a digitação em palavras e pausas de 1 s.
 - Única exceção: quando as recargas do disco passam de 64 MB de histórico, ele é esvaziado.
 
 **Arquivo alterado por outro programa** (`tabs::check_disk`)
@@ -72,11 +73,10 @@ O estado da interface fica em `thread_local!`, perto de quem o usa. `Ui` é uma 
 
 1. **Nunca perder texto do usuário.** Na dúvida, perguntar ou recusar.
    - Arquivo binário é recusado.
-   - Texto que o RichEdit altera gera aviso ao abrir.
    - Se a leitura das abas falhar, o banco é desligado naquela janela, porque gravar apagaria as que não foram lidas.
 2. **Não segurar um `borrow` ao chamar a API do Windows.** `SendMessage` e caixas de mensagem reentram no `wndproc`, e o `RefCell` entraria em pânico. Copie o que precisa, solte e só então chame. Vale também dentro de `tabs::with`.
 3. **Sempre existe ao menos uma aba** depois da abertura. `tabs::with` depende disso.
-4. **'\n' fora do editor, '\r' dentro.** `editor.rs` converte nas bordas. Posições são em unidades UTF-16.
+4. **'\n' fora do editor, "\r\n" dentro.** `editor.rs` converte nas bordas. Posições são em bytes UTF-8 do texto interno.
 5. **Não guardar índice de aba através de uma caixa de mensagem.** Use o `id`, como em `tabs::activate`.
-6. **Texto entra no RichEdit por `stream_in`.** Outras mensagens podem interpretar RTF. A exceção é `editor::insert`, usado só para textos gerados pelo app.
+6. **Não altere o texto ao tratar `SCN_MODIFIED`.** O Scintilla está no meio da mudança; deixe para `WM_TEXT_CHANGED`.
 7. **Formatação vale para todas as abas.** Fonte, zoom, quebra e tema percorrem `tabs::edits()`, e `create_editor` aplica o mesmo às novas.

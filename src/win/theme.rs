@@ -1,9 +1,8 @@
 //! Tema claro e escuro. O Windows não documenta menus e barras de rolagem escuros para
 //! apps Win32; usamos as mesmas mensagens e funções internas que o Notepad++ usa.
 
-use super::editor::{self, Font};
-use super::{send, tabs, Ui, FONT};
-use crate::richedit::EM_SETBKGNDCOLOR;
+use super::editor::{self, EditorColors};
+use super::{tabs, Ui, FONT, ZOOM};
 use std::cell::Cell;
 use std::ffi::c_void;
 use std::mem::{size_of, transmute, zeroed};
@@ -128,7 +127,7 @@ pub unsafe fn apply(ui: Ui) {
     let value = dark as i32;
     DwmSetWindowAttribute(ui.main, DWMWA_USE_IMMERSIVE_DARK_MODE as u32, (&raw const value).cast(), 4);
     for edit in tabs::edits() {
-        style_editor(edit, &FONT.get());
+        style_editor(edit);
     }
     RedrawWindow(ui.main, null_mut(), null_mut(), RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
 }
@@ -138,17 +137,23 @@ unsafe fn uxtheme(ordinal: usize) -> FARPROC {
     GetProcAddress(GetModuleHandleW(w!("uxtheme.dll")), ordinal as *const u8)
 }
 
-/// Aplica fonte e cores do tema atual a um editor.
-pub unsafe fn style_editor(edit: HWND, font: &Font) {
+/// Aplica o tema atual a um editor: barras de rolagem, fonte e cores.
+pub unsafe fn style_editor(edit: HWND) {
     let dark = DARK.get();
     if let Some(allow_dark_mode_for_window) = uxtheme(133) {
         let f: unsafe extern "system" fn(HWND, u8) -> u8 = transmute(allow_dark_mode_for_window);
         f(edit, dark as u8);
     }
     SetWindowTheme(edit, if dark { w!("DarkMode_Explorer") } else { w!("Explorer") }, null_mut());
-    let colors = colors();
-    send(edit, EM_SETBKGNDCOLOR, 0, colors.background as isize);
-    editor::set_format(edit, font, colors.text);
+    style_text(edit);
+}
+
+/// Só a parte do texto: fonte, zoom e cores.
+pub unsafe fn style_text(edit: HWND) {
+    let Colors { background, text, .. } = colors();
+    let (selection, selection_text) =
+        if DARK.get() { (0x784F26, text) } else { (GetSysColor(COLOR_HIGHLIGHT), GetSysColor(COLOR_HIGHLIGHTTEXT)) };
+    editor::set_style(edit, &FONT.get(), ZOOM.get(), &EditorColors { background, text, selection, selection_text });
 }
 
 // ---------- Barra de menus escura ----------

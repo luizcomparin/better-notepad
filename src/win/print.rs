@@ -1,8 +1,8 @@
 //! Impressão: nome do arquivo no topo e número da página no rodapé, como no Bloco de Notas.
 
-use super::editor::{self, Font};
-use super::{message, tabs, send, wide, Ui, FONT};
-use crate::richedit::*;
+use super::editor::{self, EditorColors, Font};
+use super::{message, send, tabs, wide, Ui, FONT};
+use crate::scintilla::{RangeToFormat, SCI_FORMATRANGEFULL, SCI_SETPRINTWRAPMODE, SC_WRAP_WORD};
 use std::cell::Cell;
 use std::mem::{size_of, zeroed};
 use std::ops::RangeInclusive;
@@ -99,37 +99,38 @@ unsafe fn print_text(
         return GetLastError() == ERROR_CANCELLED;
     }
     let edit = editor::create(null_mut(), WS_POPUP);
-    editor::set_format(edit, font, 0);
+    let paper = EditorColors { background: 0xFFFFFF, ..EditorColors::default() };
+    editor::set_style(edit, font, 100, &paper);
+    send(edit, SCI_SETPRINTWRAPMODE, SC_WRAP_WORD, 0);
     editor::set_text(edit, text);
 
-    // Tudo em twips, relativo ao canto da área imprimível.
+    // Tudo em pixels da impressora, relativo ao canto da área imprimível.
     let cap = |index: u32| GetDeviceCaps(dc, index as i32);
     let (dpi_x, dpi_y) = (cap(LOGPIXELSX), cap(LOGPIXELSY));
-    let margin = |hundredths: i32| hundredths * 1440 / 2540;
-    let left = cap(PHYSICALOFFSETX) * 1440 / dpi_x;
-    let top = cap(PHYSICALOFFSETY) * 1440 / dpi_y;
-    let width = cap(PHYSICALWIDTH) * 1440 / dpi_x;
-    let height = cap(PHYSICALHEIGHT) * 1440 / dpi_y;
+    let (left, top) = (cap(PHYSICALOFFSETX), cap(PHYSICALOFFSETY));
+    let (width, height) = (cap(PHYSICALWIDTH), cap(PHYSICALHEIGHT));
+    let margin = |hundredths: i32, dpi: i32| hundredths * dpi / 2540;
     let body = RECT {
-        left: (margin(margins.left) - left).max(0),
-        top: (margin(margins.top) - top).max(0),
-        right: width - margin(margins.right) - left,
-        bottom: height - margin(margins.bottom) - top,
+        left: (margin(margins.left, dpi_x) - left).max(0),
+        top: (margin(margins.top, dpi_y) - top).max(0),
+        right: width - margin(margins.right, dpi_x) - left,
+        bottom: height - margin(margins.bottom, dpi_y) - top,
     };
 
     let log = LOGFONTW { lfHeight: -(font.decipoints * dpi_y / 720), lfWidth: 0, ..font.log };
     let header_font = CreateFontIndirectW(&log);
-    let end = editor::length(edit) as i32;
+    let end = editor::length(edit) as isize;
     let mut position = 0;
     let mut ok = true;
     for page in 1..=*pages.end() {
         let render = pages.contains(&page);
-        let mut range = FORMATRANGE {
+        let mut range = RangeToFormat {
             hdc: dc,
-            hdcTarget: dc,
+            hdc_target: dc,
             rc: body,
-            rcPage: RECT { left: 0, top: 0, right: width, bottom: height },
-            chrg: CHARRANGE { cpMin: position, cpMax: -1 },
+            page: RECT { left: 0, top: 0, right: width, bottom: height },
+            start: position,
+            end,
         };
         if render {
             ok = StartPage(dc) > 0;
@@ -140,14 +141,13 @@ unsafe fn print_text(
             let footer = wide(&format!("Página {page}"));
             for (text, y, align) in [(&name, body.top, TA_BOTTOM), (&footer, body.bottom, TA_TOP)] {
                 SetTextAlign(dc, TA_CENTER | align);
-                let gap = if align == TA_TOP { 240 } else { -240 };
-                let x = (body.left + body.right) / 2 * dpi_x / 1440;
-                TextOutW(dc, x, (y + gap) * dpi_y / 1440, text.as_ptr(), text.len() as i32 - 1);
+                let gap = if align == TA_TOP { dpi_y / 6 } else { -dpi_y / 6 };
+                TextOutW(dc, (body.left + body.right) / 2, y + gap, text.as_ptr(), text.len() as i32 - 1);
             }
             SetTextAlign(dc, TA_LEFT | TA_TOP);
             SelectObject(dc, old);
         }
-        let next = send(edit, EM_FORMATRANGE, render as usize, &raw mut range as isize) as i32;
+        let next = send(edit, SCI_FORMATRANGEFULL, render as usize, &raw mut range as isize);
         if render {
             ok = EndPage(dc) > 0;
         }
@@ -156,7 +156,6 @@ unsafe fn print_text(
         }
         position = next;
     }
-    send(edit, EM_FORMATRANGE, 0, 0);
     DeleteObject(header_font);
     DestroyWindow(edit);
     if ok {

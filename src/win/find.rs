@@ -4,6 +4,7 @@
 
 use super::editor::{self, Query};
 use super::{layout, scale, send, status_font, theme, wide, Ui};
+use crate::scintilla::{SCFIND_MATCHCASE, SCFIND_WHOLEWORD};
 use std::cell::Cell;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
@@ -11,7 +12,6 @@ use windows_sys::core::w;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::Controls::Dialogs::{FR_MATCHCASE, FR_WHOLEWORD};
 use windows_sys::Win32::UI::Controls::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -163,11 +163,10 @@ pub unsafe fn place(ui: Ui, top: i32, width: i32) {
 
 // ---------- Buscar ----------
 
-unsafe fn text(id: u16) -> Vec<u16> {
+unsafe fn text(id: u16) -> String {
     let mut buffer = vec![0u16; GetWindowTextLengthW(control(id)) as usize + 1];
     let len = GetWindowTextW(control(id), buffer.as_mut_ptr(), buffer.len() as i32);
-    buffer.truncate(len as usize + 1);
-    buffer
+    String::from_utf16_lossy(&buffer[..len as usize])
 }
 
 unsafe fn show_result(text: &str) {
@@ -187,12 +186,11 @@ enum Action {
 
 unsafe fn run(ui: Ui, action: Action) {
     let what = text(WHAT);
-    if what.len() <= 1 {
+    if what.is_empty() {
         show_result("");
         return;
     }
-    let mut with = text(WITH);
-    with.pop();
+    let with = text(WITH);
     let query = Query { what: &what, flags: FLAGS.get() };
     if action == Action::ReplaceAll {
         show_result(&match query.replace_all(ui.edit(), &with) {
@@ -240,6 +238,10 @@ pub unsafe fn key(ui: Ui, msg: &MSG) -> bool {
         return false;
     }
     let key = msg.wParam as u16;
+    if key == VK_ESCAPE && msg.hwnd == ui.edit() && editor::has_many_cursors(msg.hwnd) {
+        editor::single_cursor(msg.hwnd);
+        return true;
+    }
     let in_bar = inside(msg.hwnd);
     if key == VK_ESCAPE && MODE.get() != Mode::Hidden && (in_bar || msg.hwnd == ui.edit()) {
         close(ui);
@@ -252,8 +254,8 @@ pub unsafe fn key(ui: Ui, msg: &MSG) -> bool {
     let field = GetDlgCtrlID(msg.hwnd) as u16;
     if msg.message == WM_SYSKEYDOWN {
         match key as u8 {
-            b'C' => toggle(ui, FR_MATCHCASE),
-            b'W' => toggle(ui, FR_WHOLEWORD),
+            b'C' => toggle(ui, SCFIND_MATCHCASE),
+            b'W' => toggle(ui, SCFIND_WHOLEWORD),
             _ => return false,
         }
         return true;
@@ -293,8 +295,8 @@ unsafe extern "system" fn wndproc(bar: HWND, msg: u32, wparam: WPARAM, lparam: L
                 (WHAT, EN_CHANGE) if MODE.get() != Mode::Hidden && GetFocus() == control(WHAT) => run(ui, Action::Typed),
                 (PREVIOUS, BN_CLICKED) => run(ui, Action::Previous),
                 (NEXT, BN_CLICKED) => run(ui, Action::Next),
-                (MATCH_CASE, BN_CLICKED) => toggle(ui, FR_MATCHCASE),
-                (WHOLE_WORD, BN_CLICKED) => toggle(ui, FR_WHOLEWORD),
+                (MATCH_CASE, BN_CLICKED) => toggle(ui, SCFIND_MATCHCASE),
+                (WHOLE_WORD, BN_CLICKED) => toggle(ui, SCFIND_WHOLEWORD),
                 (REPLACE, BN_CLICKED) => run(ui, Action::Replace),
                 (REPLACE_ALL, BN_CLICKED) => run(ui, Action::ReplaceAll),
                 (CLOSE, BN_CLICKED) => close(ui),
@@ -352,8 +354,8 @@ unsafe fn paint(ui: Ui, bar: HWND) {
 unsafe fn draw_button(item: &DRAWITEMSTRUCT) {
     let colors = theme::colors();
     let on = match item.CtlID as u16 {
-        MATCH_CASE => FLAGS.get() & FR_MATCHCASE != 0,
-        WHOLE_WORD => FLAGS.get() & FR_WHOLEWORD != 0,
+        MATCH_CASE => FLAGS.get() & SCFIND_MATCHCASE != 0,
+        WHOLE_WORD => FLAGS.get() & SCFIND_WHOLEWORD != 0,
         _ => false,
     };
     let has = |state: u32| item.itemState & state != 0;
