@@ -51,7 +51,8 @@ O estado da interface fica em `thread_local!`, perto de quem o usa. `Ui` é uma 
 - Quando as abas não cabem, surge embaixo delas uma faixa com o marcador de rolagem, que pode ser arrastado. Ela muda a altura da barra, e `layout` precisa rodar quando a quantidade de abas muda.
 
 **Markdown** (`tabs`, `highlight`, `preview`)
-- Uma aba é Markdown pela extensão do arquivo (`markdown::is_markdown`). Aba sem arquivo não é.
+- Uma aba é Markdown pela extensão do arquivo (`markdown::is_markdown`). Aba sem arquivo só é se foi criada como Markdown (`Tab::markdown`, guardado no banco): botão direito no "+" ou Arquivo > Novo arquivo .md. Ela se chama "Sem título.md", e salvar sugere `.md`. Depois de salva, vale a extensão escolhida.
+- O nome das abas sem arquivo vem da primeira linha, sem o `#` de título.
 - **Cores no editor:** o Scintilla não tem lexer; ele envia `SCN_STYLENEEDED` com o trecho a pintar, e `highlight::style_needed` pinta linha a linha. Cada linha guarda (`SCI_SETLINESTATE`) se termina dentro de um bloco de código. Os editores de Markdown são marcados por uma propriedade da janela.
 - **Visão formatada:** cada aba guarda `preview`, também no banco. Há um só RichEdit por janela, criado no primeiro uso. Ao mostrar uma aba formatada, o texto do editor vira RTF (`markdown::to_rtf`) e o editor é escondido. A visão abre na mesma proporção do texto em que o editor estava.
 - A visão é refeita quando o texto muda sem digitação (recarga do disco, desfazer pelo menu), ao trocar tema ou zoom, e 150 ms depois de a janela parar de mudar de largura.

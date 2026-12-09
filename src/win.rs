@@ -55,6 +55,7 @@ const PREVIOUS_TAB: u16 = 110;
 const REOPEN_TAB: u16 = 111;
 const RELOAD: u16 = 112;
 const CLEAR_RECENT: u16 = 113;
+const NEW_MARKDOWN: u16 = 114;
 const RECENT: u16 = 120; // + índice em session::recent()
 const UNDO: u16 = 200;
 const REDO: u16 = 201;
@@ -292,7 +293,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             layout(ui);
         }
         WM_PAINT => paint(ui),
-        WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MBUTTONUP => {
+        WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MBUTTONUP | WM_RBUTTONUP => {
             if !toolbar::mouse(ui, msg, lparam) {
                 tabs::mouse(ui, msg, wparam, lparam);
             }
@@ -424,6 +425,7 @@ unsafe fn command(ui: Ui, id: u16) {
         MD_BOLD..=MD_RULE if GetFocus() != ui.edit() || !tabs::active_is_markdown() => {}
         MD_BOLD..=MD_RULE => format_markdown(ui, id),
         NEW => tabs::open_blank(ui),
+        NEW_MARKDOWN => tabs::open_blank_markdown(ui),
         CLOSE_TAB => tabs::close_active(ui),
         REOPEN_TAB => tabs::reopen_closed(ui),
         RELOAD => reload(ui),
@@ -662,7 +664,7 @@ unsafe fn file_dialog(ui: Ui, saving: bool) -> Option<PathBuf> {
     } else {
         w!("Texto e Markdown (*.txt; *.md)\0*.txt;*.md;*.markdown\0Documentos de texto (*.txt)\0*.txt\0Markdown (*.md)\0*.md;*.markdown\0Todos os arquivos (*.*)\0*.*\0")
     };
-    let markdown = tabs::with(|tab| tab.is_markdown());
+    let (markdown, extension) = tabs::with(|tab| (tab.is_markdown(), wide(tab.extension())));
     let mut dialog = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: ui.main,
@@ -670,7 +672,7 @@ unsafe fn file_dialog(ui: Ui, saving: bool) -> Option<PathBuf> {
         nFilterIndex: if saving && markdown { 2 } else { 1 },
         lpstrFile: buffer.as_mut_ptr(),
         nMaxFile: buffer.len() as u32,
-        lpstrDefExt: w!("txt"),
+        lpstrDefExt: extension.as_ptr(),
         Flags: OFN_EXPLORER | OFN_HIDEREADONLY | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST,
         ..zeroed()
     };
@@ -880,6 +882,7 @@ unsafe fn create_menu() -> (HMENU, HMENU, HMENU) {
     let bar = CreateMenu();
     let file = popup(bar, "&Arquivo");
     item(file, NEW, "&Nova aba\tCtrl+N");
+    item(file, NEW_MARKDOWN, "Novo arquivo .&md");
     item(file, NEW_WINDOW, "Nova &janela\tCtrl+Shift+N");
     item(file, OPEN, "&Abrir...\tCtrl+O");
     let recent = popup(file, "Abrir r&ecente");

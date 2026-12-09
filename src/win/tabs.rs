@@ -15,7 +15,7 @@ use std::cell::{Cell, RefCell};
 use std::io;
 use std::mem::zeroed;
 use std::path::{Path, PathBuf};
-use std::ptr::null_mut;
+use std::ptr::{null, null_mut};
 use std::time::Instant;
 use windows_sys::core::w;
 use windows_sys::Win32::Foundation::*;
@@ -42,6 +42,8 @@ pub struct Tab {
     reloaded: usize,
     /// Mostra o Markdown formatado em vez do código.
     pub preview: bool,
+    /// Aba sem arquivo criada como Markdown ("Novo arquivo .md"). Com arquivo, vale a extensão.
+    markdown: bool,
 }
 
 /// Situação do arquivo no disco em relação ao que a aba leu ou gravou.
@@ -94,6 +96,7 @@ impl Tab {
             disk: Disk::Same,
             reloaded: 0,
             preview: false,
+            markdown: false,
         }
     }
 
@@ -107,18 +110,28 @@ impl Tab {
             dirty: false,
             title: saved.content.as_deref().map_or_else(String::new, title_of),
             preview: saved.preview,
+            markdown: saved.markdown,
             pending: Some(saved),
             ..Tab::new()
         }
     }
 
     pub fn is_markdown(&self) -> bool {
-        self.path.as_deref().is_some_and(markdown::is_markdown)
+        match self.path.as_deref() {
+            Some(path) => markdown::is_markdown(path),
+            None => self.markdown,
+        }
+    }
+
+    /// Extensão sugerida ao salvar pela primeira vez.
+    pub fn extension(&self) -> &'static str {
+        if self.is_markdown() { "md" } else { "txt" }
     }
 
     pub fn name(&self) -> String {
         match self.path.as_deref().and_then(Path::file_name) {
             Some(name) => name.to_string_lossy().into_owned(),
+            None if self.title.is_empty() && self.markdown => "Sem título.md".to_owned(),
             None if self.title.is_empty() => "Sem título".to_owned(),
             None => self.title.clone(),
         }
@@ -128,7 +141,7 @@ impl Tab {
     pub fn suggested_file_name(&self) -> Option<String> {
         let name: String = self.title.chars().filter(|c| !r#"<>:"/\|?*"#.contains(*c)).collect();
         let name = name.trim_matches(|c: char| c == '.' || c.is_whitespace());
-        (!name.is_empty()).then(|| format!("{name}.txt"))
+        (!name.is_empty()).then(|| format!("{name}.{}", self.extension()))
     }
 }
 
@@ -137,9 +150,14 @@ fn new_id() -> i64 {
     session::first_tab_id() + CREATED.get()
 }
 
-/// Primeira linha com algum texto, encurtada.
+/// Primeira linha com algum texto, encurtada. Sem o `#` de título do Markdown.
 fn title_of(text: &str) -> String {
     let line = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
+    let hashes = line.bytes().take_while(|&b| b == b'#').count();
+    let line = match line[hashes..].strip_prefix(' ') {
+        Some(rest) if (1..=6).contains(&hashes) => rest.trim_start(),
+        _ => line,
+    };
     let clean: String = line.chars().map(|c| if c.is_control() { ' ' } else { c }).take(40).collect();
     clean.trim().to_owned()
 }
@@ -338,8 +356,17 @@ unsafe fn read(path: &Path) -> io::Result<()> {
 }
 
 pub unsafe fn open_blank(ui: Ui) {
+    open_new(ui, Tab::new());
+}
+
+/// Aba sem arquivo que já é Markdown: cores, barra de formatação e visão formatada.
+pub unsafe fn open_blank_markdown(ui: Ui) {
+    open_new(ui, Tab { markdown: true, ..Tab::new() });
+}
+
+unsafe fn open_new(ui: Ui, tab: Tab) {
     let index = TABS.with_borrow_mut(|tabs| {
-        tabs.push(Tab::new());
+        tabs.push(tab);
         tabs.len() - 1
     });
     activate(ui, index);
@@ -597,6 +624,7 @@ fn saved_tab(tab: &Tab) -> SavedTab {
         caret: tab.pending.as_ref().map_or(0, |p| p.caret),
         active: false,
         preview: tab.preview,
+        markdown: tab.markdown,
     }
 }
 
@@ -901,6 +929,7 @@ pub fn cancel_drag() {
 
 /// Clique troca, arrastar reordena, "×" ou botão do meio fecha, "+" abre, faixa de baixo rola.
 /// Nas abas de Markdown, o ícone ao lado do "×" alterna entre código e formatado.
+/// Botão direito no "+" oferece criar uma aba de Markdown.
 pub unsafe fn mouse(ui: Ui, msg: u32, wparam: WPARAM, lparam: LPARAM) {
     let (x, y) = (lparam as i16 as i32, (lparam >> 16) as i16 as i32);
     let strip = strip(ui);
@@ -974,6 +1003,16 @@ pub unsafe fn mouse(ui: Ui, msg: u32, wparam: WPARAM, lparam: LPARAM) {
                 close(ui, index);
             }
         }
+        // Botão direito no "+": escolher o tipo da aba nova.
+        WM_RBUTTONUP if on_plus => {
+            let menu = CreatePopupMenu();
+            AppendMenuW(menu, MF_STRING, super::NEW as usize, w!("Nova aba\tCtrl+N"));
+            AppendMenuW(menu, MF_STRING, super::NEW_MARKDOWN as usize, w!("Novo arquivo .md"));
+            let mut point = POINT { x, y };
+            ClientToScreen(ui.main, &mut point);
+            TrackPopupMenu(menu, TPM_RIGHTBUTTON, point.x, point.y, 0, ui.main, null());
+            DestroyMenu(menu);
+        }
         _ => {}
     }
 }
@@ -1036,6 +1075,11 @@ mod tests {
         assert_eq!(named(" \n").name(), "Sem título");
         assert_eq!(named("...").suggested_file_name(), None);
         assert_eq!(title_of(&"é".repeat(100)).chars().count(), 40);
+        assert_eq!(title_of("\n## Ideias da semana\n"), "Ideias da semana");
+        assert_eq!(title_of("#hashtag"), "#hashtag");
+        let markdown = Tab { title: title_of("# Plano"), markdown: true, ..Tab::new() };
+        assert_eq!(markdown.suggested_file_name().unwrap(), "Plano.md");
+        assert_eq!(Tab { markdown: true, ..Tab::new() }.name(), "Sem título.md");
     }
 
     #[test]

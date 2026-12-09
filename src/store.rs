@@ -24,6 +24,8 @@ pub struct SavedTab {
     pub active: bool,
     /// Arquivo Markdown mostrado formatado.
     pub preview: bool,
+    /// Aba sem arquivo criada como Markdown.
+    pub markdown: bool,
 }
 
 /// Lugar de cada aba na janela.
@@ -70,8 +72,10 @@ impl Store {
         // Colunas que vieram depois da primeira versão do banco.
         let columns: Vec<String> =
             connection.prepare("SELECT name FROM pragma_table_info('tabs')")?.query_map([], |row| row.get(0))?.collect::<Result<_>>()?;
-        if !columns.iter().any(|c| c == "preview") {
-            connection.execute("ALTER TABLE tabs ADD COLUMN preview INTEGER NOT NULL DEFAULT 0", [])?;
+        for column in ["preview", "markdown"] {
+            if !columns.iter().any(|c| c == column) {
+                connection.execute(&format!("ALTER TABLE tabs ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0"), [])?;
+            }
         }
         Ok(Store { connection })
     }
@@ -116,7 +120,7 @@ impl Store {
 
     pub fn tabs(&self, window: i64) -> Result<Vec<SavedTab>> {
         let mut statement = self.connection.prepare(
-            "SELECT id, path, encoding, eol, mixed_eol, modified_at, size, content, caret, active, preview
+            "SELECT id, path, encoding, eol, mixed_eol, modified_at, size, content, caret, active, preview, markdown
              FROM tabs WHERE window = ?1 ORDER BY position, id",
         )?;
         let rows = statement.query_map([window], |row| {
@@ -135,6 +139,7 @@ impl Store {
                 caret: row.get(8)?,
                 active: row.get(9)?,
                 preview: row.get(10)?,
+                markdown: row.get(11)?,
             })
         })?;
         rows.collect()
@@ -146,8 +151,8 @@ impl Store {
         for tab in changed {
             transaction.execute(
                 "INSERT OR REPLACE INTO tabs
-                 (id, window, path, encoding, eol, mixed_eol, modified_at, size, content)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 (id, window, path, encoding, eol, mixed_eol, modified_at, size, content, markdown)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     tab.id,
                     window,
@@ -158,6 +163,7 @@ impl Store {
                     tab.stamp.map(|s| s.modified_at),
                     tab.stamp.map(|s| s.size),
                     tab.content,
+                    tab.markdown,
                 ],
             )?;
         }
@@ -195,6 +201,7 @@ mod tests {
             caret: 0,
             active: false,
             preview: false,
+            markdown: id == 1,
         }
     }
 
@@ -246,6 +253,7 @@ mod tests {
             .unwrap();
         let store = Store::prepare(connection).unwrap();
         assert!(!store.tabs(1).unwrap()[0].preview);
+        assert!(!store.tabs(1).unwrap()[0].markdown);
         // Abrir de novo não tenta criar a coluna outra vez.
         Store::prepare(store.connection).unwrap();
     }

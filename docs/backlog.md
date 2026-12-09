@@ -21,7 +21,7 @@ Implementado, mas nunca testado no app real:
 - Digitação por IME (japonês, chinês) e painel de emojis.
 - Atalhos de teclado, menu do botão direito e zoom com Ctrl + roda.
 - Monitores com escalas diferentes e modo de alto contraste.
-- Markdown: Ctrl+B, Ctrl+I, Ctrl+U e Ctrl+K pelo teclado, dicas e destaque dos botões da barra ao passar o mouse; clique de verdade no ícone da aba, Ctrl+Shift+V pelo teclado, link abrindo no navegador e arrastar arquivo sobre a visão formatada. Testados só por comandos enviados ao app; o clique em link para outro `.md` foi testado.
+- Markdown: menu do botão direito no "+" com o mouse de verdade; Ctrl+B, Ctrl+I, Ctrl+U e Ctrl+K pelo teclado, dicas e destaque dos botões da barra ao passar o mouse; clique de verdade no ícone da aba, Ctrl+Shift+V pelo teclado, link abrindo no navegador e arrastar arquivo sobre a visão formatada. Testados só por comandos enviados ao app; o clique em link para outro `.md` foi testado.
 - Desligar o Windows com o app aberto.
 
 ## Limitações conhecidas
@@ -46,7 +46,6 @@ Implementado, mas nunca testado no app real:
   - Imprimir uma aba formatada imprime o código.
   - A posição ao alternar é aproximada (proporção do texto), e só vale do código para o formatado.
   - Arquivos grandes demoram para formatar (ver [notas.md](notas.md#richedit-visão-formatada)).
-  - Aba sem arquivo não pode ser formatada; salve como `.md` antes.
 - **Barra de formatação do Markdown:**
   - Age só na seleção principal; com vários cursores, os outros são descartados.
   - Não há tamanho de letra, fonte, cor nem alinhamento: o Markdown não tem.

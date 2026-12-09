@@ -58,7 +58,7 @@
 ## Banco
 
 - Fica em `%LOCALAPPDATA%\BetterNotepad\data.db`, em modo WAL. Os rascunhos ficam sem criptografia.
-- **Colunas novas:** as tabelas usam `CREATE TABLE IF NOT EXISTS`, que não altera as já existentes. `Store::prepare` consulta `pragma_table_info` e acrescenta as que faltam com `ALTER TABLE` (foi assim com `tabs.preview`). Coluna nova precisa de valor padrão, e há um teste com um banco no formato antigo.
+- **Colunas novas:** as tabelas usam `CREATE TABLE IF NOT EXISTS`, que não altera as já existentes. `Store::prepare` consulta `pragma_table_info` e acrescenta as que faltam com `ALTER TABLE` (foi assim com `tabs.preview` e `tabs.markdown`). Coluna nova precisa de valor padrão, e há um teste com um banco no formato antigo.
 - `encoding`, `eol` e a configuração `theme` guardam o índice em `ALL`. Não reordene essas listas.
 
 ## Build
