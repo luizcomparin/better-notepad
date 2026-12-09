@@ -27,6 +27,7 @@
 - **"\r\n" no texto interno** faz com que o que se copia funcione em qualquer programa. Com "\n", alguns colariam tudo numa linha.
 - **Ctrl+letra sem função insere um caractere de controle.** `before_key` descarta esses `WM_CHAR`.
 - **Junta a digitação contínua num só passo de desfazer.** Um par vazio de `SCI_BEGINUNDOACTION` e `SCI_ENDUNDOACTION` separa.
+- **`SCI_GETMODIFY` diz se houve edição desde o ponto salvo, não se o texto mudou.** Escrever e apagar deixa o editor "modificado"; por isso `is_modified` compara com o resumo do texto salvo.
 - **Não há mensagem para marcar o texto como alterado.** `force_modified` usa o `GWLP_USERDATA` da janela, que o Scintilla não usa.
 - **Ctrl+D e "todas as ocorrências"** usam o alvo e as opções de busca globais do editor: defina os dois antes.
 - **Linhas enormes são lentas:** cerca de 2 ms por tecla numa linha de 40 mil caracteres.

@@ -157,6 +157,7 @@ unsafe fn print_text(
         position = next;
     }
     DeleteObject(header_font);
+    editor::forget(edit);
     DestroyWindow(edit);
     if ok {
         EndDoc(dc) > 0

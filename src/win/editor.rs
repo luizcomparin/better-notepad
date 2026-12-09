@@ -5,7 +5,9 @@
 
 use super::send;
 use crate::scintilla::*;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hasher};
 use std::mem::zeroed;
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
@@ -84,6 +86,8 @@ pub unsafe fn create(parent: HWND, style: u32) -> HWND {
     send(edit, SCI_SETMULTIPASTE, SC_MULTIPASTE_EACH, 0);
     send(edit, SCI_SETRECTANGULARSELECTIONMODIFIER, SCMOD_ALT, 0);
     send(edit, SCI_SETVIRTUALSPACEOPTIONS, SCVS_RECTANGULARSELECTION, 0);
+    // Começa vazio e salvo; um handle reaproveitado não herda o resumo de outro editor.
+    set_saved(edit);
     edit
 }
 
@@ -127,11 +131,47 @@ pub unsafe fn set_style(edit: HWND, font: &Font, zoom: i32, colors: &EditorColor
 
 // ---------- Alterações e desfazer ----------
 
-// O Scintilla sabe se o texto difere do ponto salvo. Mas há alterações que não são de texto
-// (mudar a codificação, rascunho restaurado, arquivo excluído): essas ficam em GWLP_USERDATA.
+// O Scintilla sabe se houve edição desde o ponto salvo, mas não se o texto voltou a ser o
+// mesmo (escrever e apagar tudo, por exemplo). Por isso guardamos o tamanho e um hash do
+// texto salvo e comparamos. Há também alterações que não são de texto (mudar a codificação,
+// rascunho restaurado, arquivo excluído): essas ficam em GWLP_USERDATA.
+
+/// Resumo do texto salvo de cada editor.
+struct Baseline {
+    len: usize,
+    hash: u64,
+}
+
+thread_local! {
+    static BASELINES: RefCell<HashMap<isize, Baseline>> = RefCell::new(HashMap::new());
+}
+
+unsafe fn text_hash(edit: HWND) -> u64 {
+    let len = length(edit);
+    let mut hasher = DefaultHasher::new();
+    if len > 0 {
+        let pointer = send(edit, SCI_GETRANGEPOINTER, 0, len as isize) as *const u8;
+        hasher.write(std::slice::from_raw_parts(pointer, len));
+    }
+    hasher.finish()
+}
 
 pub unsafe fn is_modified(edit: HWND) -> bool {
-    GetWindowLongPtrW(edit, GWLP_USERDATA) != 0 || send(edit, SCI_GETMODIFY, 0, 0) != 0
+    if GetWindowLongPtrW(edit, GWLP_USERDATA) != 0 {
+        return true;
+    }
+    if send(edit, SCI_GETMODIFY, 0, 0) == 0 {
+        return false;
+    }
+    // Só com o mesmo tamanho é preciso ler o texto, o que é raro e rápido.
+    let len = length(edit);
+    let saved = BASELINES.with_borrow(|all| all.get(&(edit as isize)).map(|b| (b.len, b.hash)));
+    saved.is_none_or(|(saved, hash)| saved != len || text_hash(edit) != hash)
+}
+
+/// O editor foi destruído.
+pub fn forget(edit: HWND) {
+    BASELINES.with_borrow_mut(|all| all.remove(&(edit as isize)));
 }
 
 /// Marca como alterado mesmo que o texto seja o do último salvamento.
@@ -143,6 +183,8 @@ pub unsafe fn force_modified(edit: HWND) {
 pub unsafe fn set_saved(edit: HWND) {
     SetWindowLongPtrW(edit, GWLP_USERDATA, 0);
     send(edit, SCI_SETSAVEPOINT, 0, 0);
+    let baseline = Baseline { len: length(edit), hash: text_hash(edit) };
+    BASELINES.with_borrow_mut(|all| all.insert(edit as isize, baseline));
 }
 
 /// Esvazia o histórico sem mudar o estado de alteração.
@@ -646,6 +688,27 @@ mod tests {
                 go_to_line(edit, 3);
                 assert_eq!(caret_position(edit), (3, 1));
             }
+        }
+    }
+
+    #[test]
+    fn typing_then_erasing_is_not_a_change() {
+        unsafe {
+            let edit = editor("");
+            insert(edit, "abc");
+            assert!(is_modified(edit));
+            send(edit, SCI_SELECTALL, 0, 0);
+            send(edit, SCI_CLEAR, 0, 0);
+            assert!(!is_modified(edit), "apagar tudo volta ao texto salvo");
+
+            set_text(edit, "abc");
+            select(edit, Range { start: 2, end: 3 });
+            insert(edit, "d");
+            assert!(is_modified(edit), "mesmo tamanho, texto diferente");
+            select(edit, Range { start: 2, end: 3 });
+            insert(edit, "c");
+            assert!(!is_modified(edit));
+            DestroyWindow(edit);
         }
     }
 

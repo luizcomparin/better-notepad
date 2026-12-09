@@ -32,7 +32,7 @@ O estado da interface fica em `thread_local!`, perto de quem o usa. `Ui` é uma 
 
 **Desfazer**
 - O histórico é o do próprio Scintilla, sem limite de passos, e vale enquanto a aba estiver aberta (pedido do usuário). Salvar, recarregar do disco, mudar fonte ou tema não podem apagá-lo.
-- O Scintilla compara com o ponto salvo, então desfazer até lá tira o "*" do título. Alterações que não são de texto (codificação, rascunho restaurado, arquivo excluído) usam `editor::force_modified`.
+- **Alterado** quer dizer texto diferente do salvo, e não "houve edição": escrever e apagar tudo, ou desfazer até o salvamento, tira o "*" e não pergunta nada ao fechar. `editor::is_modified` só compara (tamanho e hash, guardados por `set_saved`) quando o Scintilla diz que houve edição. Alterações que não são de texto (codificação, rascunho restaurado, arquivo excluído) usam `editor::force_modified`.
 - `editor::before_key`, chamado no loop de mensagens, separa a digitação em palavras e pausas de 1 s.
 - Única exceção: quando as recargas do disco passam de 64 MB de histórico, ele é esvaziado.
 

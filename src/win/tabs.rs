@@ -510,6 +510,7 @@ unsafe fn remove(ui: Ui, index: usize) {
         ACTIVE.set(active - 1);
     }
     if !tab.edit.is_null() {
+        editor::forget(tab.edit);
         DestroyWindow(tab.edit);
     }
     layout(ui);
