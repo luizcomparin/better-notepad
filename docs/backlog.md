@@ -13,7 +13,7 @@ Pedido pelo usuário para registrar e fazer depois:
 Implementado, mas nunca testado no app real:
 
 - Janelas de abrir, salvar como, fonte, imprimir e configurar página.
-- Na barra de abas: "×", botão do meio e roda. Arrastar com muitas abas, quando a barra rola.
+- Na barra de abas: "×" e botão do meio. Arrastar com muitas abas, quando a barra rola.
 - Arrastar arquivos a partir do Explorer (há teste automático simulando) e arrastar texto dentro do editor.
 - Menu de arquivos recentes e nome sugerido ao salvar uma aba sem arquivo.
 - Atalhos da barra de busca: Alt+C, Alt+W, Shift+Enter, Ctrl+Enter e Tab.

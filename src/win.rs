@@ -217,7 +217,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         return result;
     }
     match msg {
-        WM_SIZE => layout(ui),
+        WM_SIZE => {
+            if wparam as u32 != SIZE_MINIMIZED {
+                tabs::reveal_active(ui);
+            }
+            layout(ui);
+        }
         WM_PAINT => paint(ui),
         WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MBUTTONUP | WM_MOUSEWHEEL => tabs::mouse(ui, msg, wparam, lparam),
         WM_ERASEBKGND => return 1,

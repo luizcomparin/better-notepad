@@ -37,6 +37,9 @@ O estado da interface fica em `thread_local!`, perto de quem o usa. `Ui` é uma 
 **Fechar e reabrir aba** (`tabs::close`, `tabs::reopen_closed`)
 - As 10 últimas abas fechadas ficam na memória do processo, inclusive o texto que o usuário escolheu não salvar. Somem ao fechar a janela.
 
+**Barra de abas**
+- A roda do mouse só rola a barra, sem trocar de aba (pedido do usuário). A ativa pode sair de vista; trocar de aba ou redimensionar a janela a traz de volta.
+
 **Teclado** (loop em `win::run`)
 - A ordem importa: teclas da barra de busca, zoom com a roda, atalhos do app e, por fim, Tab entre os controles da barra.
 

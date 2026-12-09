@@ -65,6 +65,8 @@ thread_local! {
     static CLOSED: RefCell<Vec<Closed>> = const { RefCell::new(Vec::new()) };
     /// Primeira aba visível na barra.
     static FIRST: Cell<usize> = const { Cell::new(0) };
+    /// Frações de passo da roda; touchpads mandam menos que um passo (120) por vez.
+    static WHEEL: Cell<i32> = const { Cell::new(0) };
     static DRAGGING: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -201,6 +203,7 @@ pub unsafe fn activate(ui: Ui, index: usize) {
             return;
         }
     }
+    reveal_active(ui);
     layout(ui);
     ShowWindow(edit, SW_SHOW);
     for other in edits() {
@@ -539,11 +542,12 @@ struct Strip {
     button: i32,
 }
 
-/// As abas encolhem até `min`; depois disso a barra rola só o necessário para mostrar a ativa.
-fn arrange(count: usize, active: usize, first: usize, available: i32, min: i32, max: i32) -> (usize, usize, i32) {
+/// As abas encolhem até `min`; depois disso a barra rola. Com `reveal`, rola só o necessário
+/// para mostrar essa aba.
+fn arrange(count: usize, reveal: Option<usize>, first: usize, available: i32, min: i32, max: i32) -> (usize, usize, i32) {
     let width = (available / count.max(1) as i32).clamp(min, max);
     let shown = ((available / width).max(1) as usize).min(count);
-    let first = first.clamp((active + 1).saturating_sub(shown), active);
+    let first = reveal.map_or(first, |tab| first.min(tab).max((tab + 1).saturating_sub(shown)));
     (first.min(count - shown), shown, width)
 }
 
@@ -552,12 +556,21 @@ pub fn strip_height(ui: Ui) -> i32 {
 }
 
 unsafe fn strip(ui: Ui) -> Strip {
+    arrange_strip(ui, None)
+}
+
+/// Rola a barra até a aba ativa aparecer.
+pub unsafe fn reveal_active(ui: Ui) {
+    arrange_strip(ui, Some(ACTIVE.get()));
+}
+
+unsafe fn arrange_strip(ui: Ui, reveal: Option<usize>) -> Strip {
     let mut client: RECT = zeroed();
     GetClientRect(ui.main, &mut client);
     let button = scale(ui, 32);
     let count = TABS.with_borrow(Vec::len);
     let (first, shown, width) =
-        arrange(count, ACTIVE.get(), FIRST.get(), client.right - button, scale(ui, 90), scale(ui, 200));
+        arrange(count, reveal, FIRST.get(), client.right - button, scale(ui, 90), scale(ui, 200));
     FIRST.set(first);
     Strip { height: strip_height(ui), first, shown, width, button }
 }
@@ -622,7 +635,7 @@ unsafe fn drag(ui: Ui, strip: &Strip, x: i32, pressed: bool) {
     }
 }
 
-/// Trata o mouse na barra: clique troca, arrastar reordena, "×" ou botão do meio fecha, "+" abre, roda percorre.
+/// Trata o mouse na barra: clique troca, arrastar reordena, "×" ou botão do meio fecha, "+" abre, roda rola.
 pub unsafe fn mouse(ui: Ui, msg: u32, wparam: WPARAM, lparam: LPARAM) {
     let mut point = POINT { x: lparam as i16 as i32, y: (lparam >> 16) as i16 as i32 };
     if msg == WM_MOUSEWHEEL {
@@ -644,7 +657,11 @@ pub unsafe fn mouse(ui: Ui, msg: u32, wparam: WPARAM, lparam: LPARAM) {
         return;
     }
     if msg == WM_MOUSEWHEEL {
-        cycle(ui, ((wparam >> 16) as i16) < 0);
+        // Só rola a barra; a aba ativa continua a mesma, ainda que saia de vista.
+        let total = WHEEL.get() + (wparam >> 16) as i16 as i32;
+        WHEEL.set(total % 120);
+        FIRST.set(strip.first.saturating_add_signed(-(total / 120) as isize));
+        InvalidateRect(ui.main, &RECT { left: 0, top: 0, right: i32::MAX, bottom: strip.height }, 0);
         return;
     }
     let slot = (point.x / strip.width) as usize;
@@ -673,14 +690,19 @@ mod tests {
 
     #[test]
     fn strip_shrinks_then_scrolls_only_when_needed() {
-        assert_eq!(arrange(1, 0, 0, 800, 90, 200), (0, 1, 200));
-        assert_eq!(arrange(8, 7, 0, 800, 90, 200), (0, 8, 100));
-        assert_eq!(arrange(20, 0, 0, 800, 90, 200), (0, 8, 90));
-        assert_eq!(arrange(20, 19, 0, 800, 90, 200), (12, 8, 90));
-        assert_eq!(arrange(20, 15, 12, 800, 90, 200), (12, 8, 90));
-        assert_eq!(arrange(20, 5, 12, 800, 90, 200), (5, 8, 90));
-        assert_eq!(arrange(9, 8, 12, 800, 90, 200), (1, 8, 90));
-        assert_eq!(arrange(3, 2, 0, 10, 90, 200), (2, 1, 90));
+        assert_eq!(arrange(1, Some(0), 0, 800, 90, 200), (0, 1, 200));
+        assert_eq!(arrange(8, Some(7), 0, 800, 90, 200), (0, 8, 100));
+        assert_eq!(arrange(20, Some(0), 0, 800, 90, 200), (0, 8, 90));
+        assert_eq!(arrange(20, Some(19), 0, 800, 90, 200), (12, 8, 90));
+        assert_eq!(arrange(20, Some(15), 12, 800, 90, 200), (12, 8, 90));
+        assert_eq!(arrange(20, Some(5), 12, 800, 90, 200), (5, 8, 90));
+        assert_eq!(arrange(9, Some(8), 12, 800, 90, 200), (1, 8, 90));
+        // Durante a abertura a janela muda de tamanho antes de haver abas.
+        assert_eq!(arrange(0, Some(0), 0, 800, 90, 200), (0, 0, 200));
+        // Roda do mouse: a ativa pode sair de vista, mas a barra não passa do fim.
+        assert_eq!(arrange(20, None, 5, 800, 90, 200), (5, 8, 90));
+        assert_eq!(arrange(20, None, 15, 800, 90, 200), (12, 8, 90));
+        assert_eq!(arrange(3, Some(2), 0, 10, 90, 200), (2, 1, 90));
     }
 
     #[test]

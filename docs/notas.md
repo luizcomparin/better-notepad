@@ -26,6 +26,7 @@
 ## Win32
 
 - **Menu e barra de rolagem escuros** usam mensagens (`WM_UAHDRAWMENU`) e funções da uxtheme (ordinais 133, 135 e 136) não documentadas. Uma atualização do Windows pode quebrá-las.
+- **`WM_SIZE` chega antes de haver abas,** durante a abertura. O que roda em `layout` ou nesse tratamento precisa aceitar a lista vazia; um pânico ali fecha o app sem nenhuma mensagem.
 - **Janela criada já na posição salva.** Movê-la depois para um monitor com outra escala dispararia `WM_DPICHANGED`, e ela cresceria a cada abertura.
 - **Janela ocupada com um diálogo** recusa arquivos de outros processos (`session::receive`). Nesse caso o arquivo abre em outra janela.
 - **Ordem no loop de mensagens:** `find::key` vem antes dos atalhos. Do contrário, Ctrl+A no campo de busca selecionaria o texto do editor, e F5 inseriria a data nele.
@@ -43,6 +44,7 @@
 
 - A comdlg32 e a shell32 são carregadas sob demanda (`/DELAYLOAD`). O ganho na abertura não foi comprovado.
 - `LoadImageW` recebe o número do ícone como ponteiro, com `without_provenance(1)`. Trocar por `ptr::dangling::<u16>()`, como o clippy sugere para `1 as *const u16`, daria 2 e quebraria o ícone.
+- **"Acesso negado" ao compilar em release:** o usuário está com o app aberto. Não o feche: mova `target/release/better-notepad.exe` para outra pasta (o Windows permite mover um `.exe` em uso) e compile de novo.
 - Compilar exige o Build Tools da Microsoft, com o componente de C++ e o SDK do Windows.
 
 ## Desempenho
@@ -57,6 +59,7 @@ Medido em dezembro de 2026, num i7-13620H com Windows 11:
 ## Testar o app de verdade
 
 - **Não encha a tela do usuário de janelas.** Ele já reclamou disso. Prefira testes sem janela; se precisar abrir o app, use poucas janelas e avise antes quantas serão.
+- **Abra o app ao menos uma vez antes do commit.** Os testes automáticos não passam por `win::run`.
 - **Isole o teste** com a variável `BETTER_NOTEPAD_DATA` apontando para uma pasta temporária. Ela muda o banco e o nome da classe da janela, então o teste não toca nas abas do usuário.
 - **O usuário pode estar com o app aberto.** Encerre só os processos que você iniciou, nunca pelo nome.
 - **Automação:** envie `WM_COMMAND` com o ID do comando. Use `PostMessage` quando ele abrir um diálogo, porque `SendMessage` ficaria preso. Para preencher campos de outro processo use `WM_SETTEXT`; `SetDlgItemText` não funciona. Capture a janela com `PrintWindow` e a opção 2.
