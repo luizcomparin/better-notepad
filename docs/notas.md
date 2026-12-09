@@ -55,6 +55,7 @@
 - **Ordem no loop de mensagens:** `find::key` vem antes dos atalhos. Do contrário, Ctrl+A no campo de busca selecionaria o texto do editor, e F5 inseriria a data nele.
 - **Arrastar arquivos:** o Scintilla registra um receptor OLE próprio. `drop.rs` o troca por um nosso, que trata arquivos e repassa o resto, para continuar sendo possível arrastar texto. O original vem da propriedade `OleDropTargetInterface`, que não é documentada; sem ela, só arquivos funcionam. Fora do editor vale o `WM_DROPFILES`.
 - **Disco de rede:** consultar um caminho fora do ar congela a thread por segundos. Não faça isso em timer.
+- **Menus de botão direito com IDs próprios** (`TrackPopupMenu` com `TPM_RETURNCMD`) precisam de números fora da faixa dos comandos de `win.rs`. Ao abrir qualquer menu, `WM_INITMENUPOPUP` chama `update_menu`, que desabilita ou marca os itens pelo ID; foi assim que cores do grupo apareceram desabilitadas, por coincidirem com Desfazer, Refazer, Colar e Excluir. Os menus das abas usam de 1000 em diante.
 - **Impressão** usa um segundo editor, invisível, para que zoom e cores do tema não cheguem ao papel.
 
 ## Banco

@@ -888,6 +888,21 @@ fn menu_label(name: &str) -> Vec<u16> {
     wide(&if name.is_empty() { "(sem nome)".to_owned() } else { name.replace('&', "&&") })
 }
 
+// IDs dos itens dos menus de botão direito das abas e dos grupos. Ficam acima dos comandos de
+// `win.rs`: `update_menu` (WM_INITMENUPOPUP) desabilitaria ou marcaria os que coincidissem.
+const NEW_GROUP: usize = 1000;
+const LEAVE_GROUP: usize = 1001;
+const CLOSE_TAB: usize = 1002;
+const TOGGLE_GROUP: usize = 1003;
+const RENAME_GROUP: usize = 1004;
+const NEW_TAB_IN_GROUP: usize = 1005;
+const UNGROUP: usize = 1006;
+const CLOSE_GROUP: usize = 1007;
+/// + índice em `theme::GROUP_COLORS`.
+const GROUP_COLOR: usize = 1100;
+/// + índice na lista de grupos do menu.
+const MOVE_TO_GROUP: usize = 1200;
+
 /// Mostra o menu sob o mouse e devolve o item escolhido (0 se nenhum).
 unsafe fn popup(ui: Ui, menu: HMENU, x: i32, y: i32) -> usize {
     let mut point = POINT { x, y };
@@ -899,10 +914,6 @@ unsafe fn popup(ui: Ui, menu: HMENU, x: i32, y: i32) -> usize {
 
 /// Botão direito numa aba.
 unsafe fn tab_menu(ui: Ui, index: usize, x: i32, y: i32) {
-    const NEW_GROUP: usize = 1;
-    const LEAVE_GROUP: usize = 2;
-    const CLOSE: usize = 3;
-    const MOVE_TO: usize = 100; // + índice em `others`
     let (id, group) = TABS.with_borrow(|tabs| (tabs[index].id, tabs[index].group));
     let others: Vec<(i64, String)> =
         GROUPS.with_borrow(|groups| groups.iter().filter(|g| Some(g.id) != group).map(|g| (g.id, g.name.clone())).collect());
@@ -911,7 +922,7 @@ unsafe fn tab_menu(ui: Ui, index: usize, x: i32, y: i32) {
     if !others.is_empty() {
         let submenu = CreatePopupMenu();
         for (i, (_, name)) in others.iter().enumerate() {
-            AppendMenuW(submenu, MF_STRING, MOVE_TO + i, menu_label(name).as_ptr());
+            AppendMenuW(submenu, MF_STRING, MOVE_TO_GROUP + i, menu_label(name).as_ptr());
         }
         AppendMenuW(menu, MF_POPUP, submenu as usize, w!("Mover para o grupo"));
     }
@@ -919,17 +930,17 @@ unsafe fn tab_menu(ui: Ui, index: usize, x: i32, y: i32) {
         AppendMenuW(menu, MF_STRING, LEAVE_GROUP, w!("Tirar do grupo"));
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
-    AppendMenuW(menu, MF_STRING, CLOSE, w!("Fechar aba"));
+    AppendMenuW(menu, MF_STRING, CLOSE_TAB, w!("Fechar aba"));
     match popup(ui, menu, x, y) {
         NEW_GROUP => new_group(ui, id),
         LEAVE_GROUP => move_tab(ui, id, None),
-        CLOSE => {
+        CLOSE_TAB => {
             if let Some(index) = index_of(id) {
                 close(ui, index);
             }
         }
-        chosen if chosen >= MOVE_TO => {
-            if let Some(&(group, _)) = others.get(chosen - MOVE_TO) {
+        chosen if chosen >= MOVE_TO_GROUP => {
+            if let Some(&(group, _)) = others.get(chosen - MOVE_TO_GROUP) {
                 move_tab(ui, id, Some(group));
             }
         }
@@ -939,36 +950,32 @@ unsafe fn tab_menu(ui: Ui, index: usize, x: i32, y: i32) {
 
 /// Botão direito no nome de um grupo ou na pílula.
 unsafe fn group_menu(ui: Ui, group: i64, x: i32, y: i32) {
-    const TOGGLE: usize = 1;
-    const RENAME: usize = 2;
-    const NEW_TAB: usize = 3;
-    const UNGROUP: usize = 4;
-    const CLOSE: usize = 5;
-    const COLOR: usize = 200; // + índice em theme::GROUP_COLORS
     let found = GROUPS.with_borrow(|groups| groups.iter().find(|g| g.id == group).map(|g| (g.collapsed, g.color)));
     let Some((collapsed, color)) = found else {
         return;
     };
     let menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING, TOGGLE, if collapsed { w!("Expandir") } else { w!("Recolher") });
-    AppendMenuW(menu, MF_STRING, RENAME, w!("Renomear..."));
+    AppendMenuW(menu, MF_STRING, TOGGLE_GROUP, if collapsed { w!("Expandir") } else { w!("Recolher") });
+    AppendMenuW(menu, MF_STRING, RENAME_GROUP, w!("Renomear..."));
     let colors = CreatePopupMenu();
     for (i, (name, _, _)) in theme::GROUP_COLORS.iter().enumerate() {
         let check = if i == color { MF_CHECKED } else { MF_UNCHECKED };
-        AppendMenuW(colors, MF_STRING | check, COLOR + i, wide(name).as_ptr());
+        AppendMenuW(colors, MF_STRING | check, GROUP_COLOR + i, wide(name).as_ptr());
     }
     AppendMenuW(menu, MF_POPUP, colors as usize, w!("Cor"));
-    AppendMenuW(menu, MF_STRING, NEW_TAB, w!("Nova aba no grupo"));
+    AppendMenuW(menu, MF_STRING, NEW_TAB_IN_GROUP, w!("Nova aba no grupo"));
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
     AppendMenuW(menu, MF_STRING, UNGROUP, w!("Desagrupar"));
-    AppendMenuW(menu, MF_STRING, CLOSE, w!("Fechar o grupo"));
+    AppendMenuW(menu, MF_STRING, CLOSE_GROUP, w!("Fechar o grupo"));
     match popup(ui, menu, x, y) {
-        TOGGLE => set_collapsed(ui, group, !collapsed),
-        RENAME => rename_group(ui, group),
-        NEW_TAB => open_in_group(ui, group),
+        TOGGLE_GROUP => set_collapsed(ui, group, !collapsed),
+        RENAME_GROUP => rename_group(ui, group),
+        NEW_TAB_IN_GROUP => open_in_group(ui, group),
         UNGROUP => ungroup(ui, group),
-        CLOSE => close_group(ui, group),
-        chosen if (COLOR..COLOR + theme::GROUP_COLORS.len()).contains(&chosen) => set_color(ui, group, chosen - COLOR),
+        CLOSE_GROUP => close_group(ui, group),
+        chosen if (GROUP_COLOR..GROUP_COLOR + theme::GROUP_COLORS.len()).contains(&chosen) => {
+            set_color(ui, group, chosen - GROUP_COLOR);
+        }
         _ => {}
     }
 }
