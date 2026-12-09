@@ -84,6 +84,7 @@ Medido em dezembro de 2026, num i7-13620H com Windows 11:
 
 - **Não encha a tela do usuário de janelas.** Ele já reclamou disso. Prefira testes sem janela; se precisar abrir o app, use poucas janelas e avise antes quantas serão.
 - **Abra o app ao menos uma vez antes do commit.** Os testes automáticos não passam por `win::run`.
+- **`cargo test` e `cargo clippy` não refazem `target/debug/better-notepad.exe`.** Rode `cargo build` antes de abrir o app para testar.
 - **A janela de teste toma o foco,** mesmo aberta com `SW_SHOWNOACTIVATE`. Se o usuário estiver digitando em outro programa, as letras vão parar nela. Avise antes de abrir.
 - **Menus de botão direito** (`TrackPopupMenu`) podem ser testados por teclado: poste `WM_RBUTTONUP` na janela, ache o menu pela classe `#32768` e poste `WM_KEYDOWN` com setas e Enter, com uma pausa entre as teclas. Um submenu abre com Enter ou seta para a direita e já vem com o primeiro item destacado.
 - **Isole o teste** com a variável `BETTER_NOTEPAD_DATA` apontando para uma pasta temporária. Ela muda o banco e o nome da classe da janela, então o teste não toca nas abas do usuário.

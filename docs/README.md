@@ -46,6 +46,7 @@ O usuário achou a abertura rápida. A meta de 50 ms não foi atingida, e quase 
 | `src/win/session.rs` | Ligação com o banco, configurações, arquivos recentes, conversa entre janelas |
 | `src/win/highlight.rs` | Cores do Markdown no editor (pinta o que o Scintilla pede) |
 | `src/win/preview.rs` | Visão formatada do Markdown (RichEdit só de leitura) e cliques em links |
+| `src/win/pathbar.rs` | Barra do caminho, no topo: caminho do arquivo da aba ativa e botão para abrir a pasta dele |
 | `src/win/toolbar.rs` | Barra de formatação do Markdown, abaixo das abas, e suas dicas |
 | `src/win/find.rs` | Barra de localizar e substituir |
 | `src/win/goto.rs` | Diálogo de ir para linha |

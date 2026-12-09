@@ -23,6 +23,7 @@ Implementado, mas nunca testado no app real:
 - Monitores com escalas diferentes e modo de alto contraste.
 - Markdown: menu do botão direito no "+" com o mouse de verdade; Ctrl+B, Ctrl+I, Ctrl+U e Ctrl+K pelo teclado, dicas e destaque dos botões da barra ao passar o mouse; clique de verdade no ícone da aba, Ctrl+Shift+V pelo teclado, link abrindo no navegador e arrastar arquivo sobre a visão formatada. Testados só por comandos enviados ao app; o clique em link para outro `.md` foi testado.
 - Desligar o Windows com o app aberto.
+- Botão "Abrir pasta" da barra do caminho e Arquivo > Abrir pasta do arquivo (abririam o Explorer na tela do usuário; o desenho da barra foi visto).
 - Grupos de abas: arrastar com o mouse de verdade (testado com mensagens enviadas ao app, inclusive soltar na pílula e arrastar o grupo) e os menus abertos com o mouse (testados pelo teclado). Recolher, expandir, cores, diálogo de nome, Ctrl+Tab e a gravação no banco foram vistos funcionando.
 
 ## Limitações conhecidas

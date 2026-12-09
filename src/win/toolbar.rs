@@ -92,7 +92,7 @@ fn hit(rects: &[Option<RECT>], x: i32, y: i32) -> Option<usize> {
 }
 
 unsafe fn redraw(ui: Ui) {
-    let top = tabs::strip_height(ui);
+    let top = tabs::bottom(ui);
     let mut client: RECT = zeroed();
     GetClientRect(ui.main, &mut client);
     InvalidateRect(ui.main, &RECT { left: 0, top, right: client.right, bottom: top + height(ui) }, 0);
@@ -104,7 +104,7 @@ unsafe fn enabled(index: usize) -> bool {
 }
 
 pub unsafe fn paint(ui: Ui, dc: HDC) {
-    let top = tabs::strip_height(ui);
+    let top = tabs::bottom(ui);
     let mut client: RECT = zeroed();
     GetClientRect(ui.main, &mut client);
     let bar = RECT { left: 0, top: 0, right: client.right, bottom: height(ui) };
@@ -156,7 +156,7 @@ pub unsafe fn paint(ui: Ui, dc: HDC) {
 /// Mouse sobre a barra. Devolve `false` se a mensagem não é dela.
 pub unsafe fn mouse(ui: Ui, msg: u32, lparam: LPARAM) -> bool {
     let (x, y) = (lparam as i16 as i32, (lparam >> 16) as i16 as i32);
-    let top = tabs::strip_height(ui);
+    let top = tabs::bottom(ui);
     let inside = y >= top && y < top + height(ui);
     // A barra de abas pode estar arrastando algo.
     if PRESSED.get().is_none() && (!inside || GetCapture() == ui.main) {
@@ -212,7 +212,7 @@ pub unsafe fn mouse_left(ui: Ui) {
 
 /// Atualiza as dicas que aparecem ao parar o mouse sobre os botões.
 pub unsafe fn place(ui: Ui) {
-    let top = tabs::strip_height(ui);
+    let top = tabs::bottom(ui);
     let visible = height(ui) > 0;
     if TIP.get().is_null() {
         if !visible {

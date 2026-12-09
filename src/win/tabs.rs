@@ -4,6 +4,7 @@
 use super::drop;
 use super::editor::{self, Range};
 use super::highlight;
+use super::pathbar;
 use super::preview;
 use super::prompt;
 use super::session;
@@ -905,7 +906,7 @@ const MOVE_TO_GROUP: usize = 1200;
 
 /// Mostra o menu sob o mouse e devolve o item escolhido (0 se nenhum).
 unsafe fn popup(ui: Ui, menu: HMENU, x: i32, y: i32) -> usize {
-    let mut point = POINT { x, y };
+    let mut point = POINT { x, y: y + strip_top(ui) };
     ClientToScreen(ui.main, &mut point);
     let chosen = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD, point.x, point.y, 0, ui.main, null());
     DestroyMenu(menu);
@@ -1333,8 +1334,19 @@ pub unsafe fn strip_height(ui: Ui) -> i32 {
     strip(ui).height()
 }
 
+/// Onde a barra de abas começa: logo abaixo da barra do caminho. Dentro deste arquivo, as
+/// coordenadas verticais contam daqui.
+fn strip_top(ui: Ui) -> i32 {
+    pathbar::height(ui)
+}
+
+/// Onde a barra de abas termina, a partir do topo da janela.
+pub unsafe fn bottom(ui: Ui) -> i32 {
+    strip_top(ui) + strip_height(ui)
+}
+
 unsafe fn redraw(ui: Ui, strip: &Strip) {
-    let rect = RECT { left: 0, top: 0, right: strip.right, bottom: strip.height() };
+    let rect = RECT { left: 0, top: strip_top(ui), right: strip.right, bottom: strip_top(ui) + strip.height() };
     InvalidateRect(ui.main, &rect, 0);
 }
 
@@ -1527,7 +1539,7 @@ pub unsafe fn paint(ui: Ui, dc: HDC) {
         let thumb = RECT { left, right: left + length, top: bottom + margin, bottom: height - margin };
         theme::fill(memory, &thumb, colors.disabled);
     }
-    BitBlt(dc, 0, 0, strip.right, height, memory, 0, 0, SRCCOPY);
+    BitBlt(dc, 0, strip_top(ui), strip.right, height, memory, 0, 0, SRCCOPY);
     SelectObject(memory, old_font);
     SelectObject(memory, old_bitmap);
     DeleteObject(bitmap);
@@ -1548,7 +1560,7 @@ pub unsafe fn wheel(ui: Ui, msg: &MSG) -> bool {
     }
     ScreenToClient(ui.main, &mut point);
     let strip = strip(ui);
-    if !(0..strip.height()).contains(&point.y) {
+    if !(0..strip.height()).contains(&(point.y - strip_top(ui))) {
         return false;
     }
     let delta = (msg.wParam >> 16) as i16 as f32 / 120.0;
@@ -1619,7 +1631,7 @@ pub fn cancel_drag() {
 /// Clique no nome de um grupo ou na pílula abre ou recolhe o grupo; arrastar o move.
 /// Botão direito no "+" oferece criar uma aba de Markdown; numa aba ou num grupo, mostra o menu dele.
 pub unsafe fn mouse(ui: Ui, msg: u32, wparam: WPARAM, lparam: LPARAM) {
-    let (x, y) = (lparam as i16 as i32, (lparam >> 16) as i16 as i32);
+    let (x, y) = (lparam as i16 as i32, (lparam >> 16) as i16 as i32 - strip_top(ui));
     let strip = strip(ui);
     let (top, bottom) = strip.row();
     let on_tabs = (top..bottom).contains(&y);
@@ -1734,7 +1746,7 @@ pub unsafe fn mouse(ui: Ui, msg: u32, wparam: WPARAM, lparam: LPARAM) {
             let menu = CreatePopupMenu();
             AppendMenuW(menu, MF_STRING, super::NEW as usize, w!("Nova aba\tCtrl+N"));
             AppendMenuW(menu, MF_STRING, super::NEW_MARKDOWN as usize, w!("Novo arquivo .md"));
-            let mut point = POINT { x, y };
+            let mut point = POINT { x, y: y + strip_top(ui) };
             ClientToScreen(ui.main, &mut point);
             TrackPopupMenu(menu, TPM_RIGHTBUTTON, point.x, point.y, 0, ui.main, null());
             DestroyMenu(menu);

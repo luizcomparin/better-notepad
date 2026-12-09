@@ -5,6 +5,7 @@ mod editor;
 mod find;
 mod goto;
 mod highlight;
+mod pathbar;
 mod preview;
 mod print;
 mod prompt;
@@ -57,6 +58,7 @@ const REOPEN_TAB: u16 = 111;
 const RELOAD: u16 = 112;
 const CLEAR_RECENT: u16 = 113;
 const NEW_MARKDOWN: u16 = 114;
+const OPEN_FOLDER: u16 = 115;
 const RECENT: u16 = 120; // + índice em session::recent()
 const UNDO: u16 = 200;
 const REDO: u16 = 201;
@@ -295,11 +297,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_PAINT => paint(ui),
         WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MBUTTONUP | WM_RBUTTONUP => {
-            if !toolbar::mouse(ui, msg, lparam) {
+            if !pathbar::mouse(ui, msg, lparam) && !toolbar::mouse(ui, msg, lparam) {
                 tabs::mouse(ui, msg, wparam, lparam);
             }
         }
-        WM_MOUSELEAVE => toolbar::mouse_left(ui),
+        WM_MOUSELEAVE => {
+            pathbar::mouse_left(ui);
+            toolbar::mouse_left(ui);
+        }
         WM_CAPTURECHANGED => tabs::cancel_drag(),
         WM_ERASEBKGND => return 1,
         WM_SETTINGCHANGE if theme::is_theme_change(lparam) => theme::apply(ui),
@@ -430,6 +435,7 @@ unsafe fn command(ui: Ui, id: u16) {
         CLOSE_TAB => tabs::close_active(ui),
         REOPEN_TAB => tabs::reopen_closed(ui),
         RELOAD => reload(ui),
+        OPEN_FOLDER => pathbar::open_folder(ui),
         CLEAR_RECENT => session::clear_recent(),
         RECENT..UNDO => open_recent(ui, (id - RECENT) as usize),
         NEXT_TAB => tabs::cycle(ui, true),
@@ -733,7 +739,7 @@ unsafe fn status_rect(ui: Ui) -> RECT {
 
 unsafe fn layout(ui: Ui) {
     let status = status_rect(ui);
-    let bars = tabs::strip_height(ui) + toolbar::height(ui);
+    let bars = tabs::bottom(ui) + toolbar::height(ui);
     toolbar::place(ui);
     find::place(ui, bars, status.right);
     let top = bars + find::height(ui);
@@ -808,8 +814,12 @@ unsafe fn paint(ui: Ui) {
     let dc = BeginPaint(ui.main, &mut paint);
     let font = status_font(ui);
     let old = SelectObject(dc, font);
-    let strip = tabs::strip_height(ui);
-    if paint.rcPaint.top < strip {
+    let path = pathbar::height(ui);
+    let strip = tabs::bottom(ui);
+    if paint.rcPaint.top < path {
+        pathbar::paint(ui, dc);
+    }
+    if paint.rcPaint.top < strip && paint.rcPaint.bottom > path {
         tabs::paint(ui, dc);
     }
     if paint.rcPaint.top < strip + toolbar::height(ui) && paint.rcPaint.bottom > strip {
@@ -888,6 +898,7 @@ unsafe fn create_menu() -> (HMENU, HMENU, HMENU) {
     item(file, OPEN, "&Abrir...\tCtrl+O");
     let recent = popup(file, "Abrir r&ecente");
     item(file, RELOAD, "Recarregar do &disco");
+    item(file, OPEN_FOLDER, "Abrir &pasta do arquivo");
     item(file, SAVE, "&Salvar\tCtrl+S");
     item(file, SAVE_AS, "Salvar &como...\tCtrl+Shift+S");
     separator(file);
@@ -1021,6 +1032,7 @@ unsafe fn update_menu(ui: Ui, menu: HMENU) {
     check(PREVIEW, tabs::previewing());
     enable(REOPEN_TAB, tabs::can_reopen());
     enable(RELOAD, tabs::with(|tab| tab.path.is_some()));
+    enable(OPEN_FOLDER, tabs::with(|tab| tab.path.is_some()));
     check(WRAP, WRAPPED.get());
     for (id, theme) in (THEME..).zip(Theme::ALL) {
         check(id, theme == theme::current());

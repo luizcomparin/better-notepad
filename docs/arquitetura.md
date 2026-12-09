@@ -11,7 +11,7 @@ main.rs → win::run
             │    ├─────── highlight (cores do Markdown) ── markdown
             │    ├─────── preview (um RichEdit por janela) ── markdown
             │    └─────── document (arquivos)
-            └─ toolbar (barra do Markdown) ── markup, find, goto, prompt, drop, print, theme
+            └─ pathbar (caminho), toolbar (barra do Markdown) ── markup, find, goto, prompt, drop, print, theme
 ```
 
 `document`, `store`, `markdown` e `markup` não dependem do Windows, para servirem a outras plataformas. Mantenha assim.
@@ -44,6 +44,13 @@ O estado da interface fica em `thread_local!`, perto de quem o usa. `Ui` é uma 
 
 **Fechar e reabrir aba** (`tabs::close`, `tabs::reopen_closed`)
 - As 10 últimas abas fechadas ficam na memória do processo, inclusive o texto que o usuário escolheu não salvar. Somem ao fechar a janela.
+
+**Barras no topo**, de cima para baixo: a do caminho (`pathbar`), a de abas, a de formatação do Markdown e a de busca. `layout` soma as alturas; `tabs::bottom` diz onde termina a de abas. Dentro de `tabs`, as coordenadas verticais contam a partir do começo da barra de abas (`strip_top`).
+
+**Barra do caminho** (`pathbar`)
+- Mostra o caminho do arquivo da aba ativa, encurtado no meio quando não cabe. Aba sem arquivo mostra "Arquivo ainda não salvo", sem botão. Fica sempre à mostra, para a janela não pular ao trocar de aba.
+- O botão "Abrir pasta", e também Arquivo > Abrir pasta do arquivo, abre o Explorer com o arquivo selecionado. Se o arquivo ainda não existe (caminho novo ou excluído), abre só a pasta; sem a pasta, avisa.
+- Ela é redesenhada junto com o título (`update_title`), que já é chamado ao trocar de aba, abrir e salvar.
 
 **Barra de abas**
 - A roda do mouse só rola a barra, sem trocar de aba (pedido do usuário). A ativa pode sair de vista; trocar de aba ou redimensionar a janela a traz de volta.
