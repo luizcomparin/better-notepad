@@ -62,12 +62,16 @@ fn alive(window: i64) -> bool {
     }
 }
 
-/// Abre o banco. Sem ele o app funciona, só não lembra de nada.
-pub fn start() -> Result<(), String> {
-    let dir = std::env::var_os(DATA_DIR)
+/// Pasta do banco e das imagens das abas sem arquivo.
+pub fn data_dir() -> Option<PathBuf> {
+    std::env::var_os(DATA_DIR)
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("LOCALAPPDATA").map(|dir| Path::new(&dir).join("BetterNotepad")))
-        .ok_or("LOCALAPPDATA não está definida")?;
+}
+
+/// Abre o banco. Sem ele o app funciona, só não lembra de nada.
+pub fn start() -> Result<(), String> {
+    let dir = data_dir().ok_or("LOCALAPPDATA não está definida")?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let mut store = Store::open(&dir.join("data.db")).map_err(|e| e.to_string())?;
     let lock = |id| LOCK.set(unsafe { CreateMutexW(null(), 0, lock_name(id).as_ptr()) });

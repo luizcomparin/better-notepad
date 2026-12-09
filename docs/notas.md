@@ -20,6 +20,9 @@
 | `pulldown-cmark` para ler o Markdown | Segue o CommonMark, sem dependências pesadas; acrescentou 0,25 MB ao `.exe` |
 | Barra de formatação só no Markdown | Um `.txt` não guarda formatação: o negrito sumiria ao salvar. Decidido com o usuário; `.rtf` com texto rico de verdade ficou como ideia |
 | Cores do Markdown feitas por nós, e não pelo Lexilla | O Lexilla traria todos os lexers do Scintilla por causa de um. O nosso é uma função testável em `markdown.rs` |
+| Imagem no texto como selo (ícone e título), e não a imagem dentro da linha | O Scintilla só desenha texto, e não alteramos o código dele. O selo é o próprio `![título](caminho)` com partes invisíveis; a imagem aparece ao clicar (visualizador) ou ao parar o mouse (miniatura). Pedido do usuário |
+| Imagens copiadas para a pasta `imagens`, ao lado do arquivo, com caminho relativo | Escolha do usuário: a pasta pode ser copiada inteira, e o Markdown abre igual no GitHub e no VS Code. Também nos `.txt`, onde outros programas mostram o texto da referência |
+| GDI+ para ler e gravar imagens, e não o WIC | O GDI+ tem funções C comuns; o WIC exigiria declarar interfaces COM à mão. Vem no Windows e é carregado sob demanda. O preço: não lê WebP nem HEIC |
 | Gravar no próprio arquivo, sem arquivo temporário | Preserva permissões e links. O espaço é reservado antes, para disco cheio não destruir o conteúdo |
 
 ## Scintilla
@@ -35,6 +38,10 @@
 - **Atualizar a versão:** troque `src`, `include` e `win32` (sem `ScintillaDLL.cxx`) pelos do pacote oficial. A licença precisa continuar junto.
 - **`SCN_STYLENEEDED` chega de todos os editores,** não só dos de Markdown, porque nenhum tem lexer. Os outros recebem estilo 0, o que também faz o Scintilla parar de pedir.
 - **Todas as linhas têm a mesma altura,** a do maior estilo. Por isso os títulos do Markdown são só negrito e cor no editor, sem letra maior.
+- **Estilo invisível é protegido.** Com `SCI_STYLESETVISIBLE` desligado, o cursor pula o trecho, e Backspace, Delete, recortar, colar e digitar sobre uma seleção que o contenha não fazem nada, sem aviso (`Editor::RangeContainsProtected`). As trocas pelo alvo, `SCI_DELETERANGE` e o desfazer não são bloqueados. Os selos de imagem dependem disso; ver `editor::badge_key`.
+- **`SCI_STYLESETINVISIBLEREPRESENTATION` mostra um só caractere** no lugar de cada trecho invisível. Um trecho longo (mais de uns 100 bytes) ou partido pela seleção pode mostrar o caractere mais de uma vez.
+- **O texto que volta com o desfazer chega sem estilo**, até o próximo desenho. Em testes, chame `highlight::style_needed` antes de consultar estilos.
+- **Fonte diferente num estilo muda a altura de todas as linhas.** O ícone do selo usa a Segoe MDL2 Assets a 85% do tamanho para não aumentá-la.
 - **`SCI_SETIDENTIFIER` não serve de marcador:** é o ID da janela, e numa janela sem pai (como nos testes) ele não fica gravado. Use propriedade da janela.
 
 ## RichEdit (visão formatada)
@@ -66,7 +73,7 @@
 
 ## Build
 
-- A comdlg32, a shell32 e a comctl32 são carregadas sob demanda (`/DELAYLOAD`). O ganho na abertura não foi comprovado. A comctl32 só é usada pelas dicas da barra do Markdown.
+- A comdlg32, a shell32, a comctl32 e a gdiplus são carregadas sob demanda (`/DELAYLOAD`). Ao abrir, a gdiplus não aparece entre os módulos do processo. O ganho na abertura não foi comprovado. A comctl32 só é usada pelas dicas da barra do Markdown.
 - `LoadImageW` recebe o número do ícone como ponteiro, com `without_provenance(1)`. Trocar por `ptr::dangling::<u16>()`, como o clippy sugere para `1 as *const u16`, daria 2 e quebraria o ícone.
 - **"Acesso negado" ao compilar em release:** o usuário está com o app aberto. Não o feche: mova `target/release/better-notepad.exe` para outra pasta (o Windows permite mover um `.exe` em uso) e compile de novo.
 - Compilar exige o Build Tools da Microsoft, com o componente de C++ e o SDK do Windows.
@@ -93,4 +100,7 @@ Medido em dezembro de 2026, num i7-13620H com Windows 11:
 - **Editor em testes automáticos:** crie um editor invisível com `editor::create(null_mut(), WS_POPUP)`, como em `editor.rs`.
 - **Hover em testes:** `TrackMouseEvent` avisa na hora que o mouse saiu, porque o cursor de verdade não está na janela. O destaque dos botões ao passar o mouse não aparece em capturas feitas por script.
 - **Não mande ponteiros para outro processo.** Mensagens como `EM_FINDTEXTW` e `EM_POSFROMCHAR` enviadas de um script levam um endereço que só existe no script: o app lê memória inválida e fecha (código 0xC000041D). Para clicar num link da visão formatada, use coordenadas da tela, ou teste dentro do processo, como em `preview.rs`.
+- **Miniatura das imagens:** não dá para ver com mensagens enviadas ao app. A miniatura é criada, mas o mouse de verdade não está lá e o Scintilla encerra a pausa na hora (como no hover), escondendo-a.
+- **Diálogo de salvar:** preencher o nome por script não funcionou nas tentativas (o campo não foi achado pela classe nem pelo ID 0x47C). A lógica de levar as imagens ao salvar é testada sem janela (`image::relocate`).
+- **Área de transferência:** testar colar exige trocar o que o usuário copiou. Não faça sem perguntar.
 - **Impressão:** com `PDF_TESTE` apontando para um arquivo de saída, `cargo test -- --ignored` gera um PDF real.

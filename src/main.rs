@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod document;
+mod images;
 mod markdown;
 mod markup;
 mod store;

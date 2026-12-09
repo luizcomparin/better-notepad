@@ -5,7 +5,9 @@ mod editor;
 mod find;
 mod goto;
 mod highlight;
+mod image;
 mod pathbar;
+mod picture;
 mod preview;
 mod print;
 mod prompt;
@@ -13,6 +15,7 @@ mod session;
 mod tabs;
 mod theme;
 mod toolbar;
+mod viewer;
 
 use crate::document::{self, Encoding, Eol};
 use crate::markup::{self, Action};
@@ -73,6 +76,7 @@ const FIND_NEXT: u16 = 209;
 const FIND_PREVIOUS: u16 = 210;
 const REPLACE: u16 = 211;
 const GO_TO: u16 = 212;
+const INSERT_IMAGE: u16 = 213;
 const NEXT_MATCH: u16 = 220;
 const ALL_MATCHES: u16 = 221;
 const DROP_CURSOR: u16 = 222;
@@ -131,7 +135,13 @@ impl Ui {
 
     /// O que a aba ativa mostra: o editor ou a visão formatada.
     unsafe fn view(self) -> HWND {
-        if preview::is_shown() { preview::window() } else { self.edit() }
+        if viewer::is_shown() {
+            viewer::window()
+        } else if preview::is_shown() {
+            preview::window()
+        } else {
+            self.edit()
+        }
     }
 }
 
@@ -271,8 +281,14 @@ pub fn run() {
                 || TranslateAcceleratorW(main, table, &msg) != 0
                 || find::navigate(&msg);
             if !handled {
-                if msg.hwnd == ui.edit() && !editor::before_key(msg.hwnd, &msg) {
-                    continue;
+                if msg.hwnd == ui.edit() {
+                    if !editor::before_key(msg.hwnd, &msg) {
+                        continue;
+                    }
+                    // Colar uma imagem e mexer nos selos (que já despacham a tecla).
+                    if image::key(ui, &msg) || editor::badge_key(msg.hwnd, &msg) {
+                        continue;
+                    }
                 }
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
@@ -334,6 +350,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let notice = &*(lparam as *const Notification);
                     highlight::style_needed(notice.header.hwndFrom, notice.position);
                 }
+                SCN_HOTSPOTRELEASECLICK => {
+                    // Clique num selo de imagem. Depois, para o editor terminar o clique.
+                    let notice = &*(lparam as *const Notification);
+                    if notice.modifiers == 0 {
+                        PostMessageW(hwnd, image::WM_SHOW_IMAGE, notice.header.hwndFrom as usize, notice.position);
+                    }
+                }
+                SCN_DWELLSTART => {
+                    let notice = &*(lparam as *const Notification);
+                    viewer::hover(ui, notice.header.hwndFrom, notice.position);
+                }
+                SCN_DWELLEND => viewer::hide_thumbnail(),
                 preview::EN_LINK => {
                     if let Some(url) = preview::clicked_link(notice.hwndFrom, lparam) {
                         open_link(ui, &url);
@@ -358,6 +386,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_TIMER if wparam == DISK_TIMER => tabs::check_disk(ui, true),
         // Voltando de outro programa, que pode ter mexido no arquivo.
         WM_ACTIVATEAPP if wparam != 0 => tabs::check_disk(ui, false),
+        WM_ACTIVATEAPP => viewer::hide_thumbnail(),
+        image::WM_SHOW_IMAGE => image::show(ui, wparam as HWND, lparam),
+        image::WM_INSERT_IMAGES => {
+            let dropped = Box::from_raw(lparam as *mut image::Dropped);
+            if dropped.edit == ui.edit() && !preview::is_shown() {
+                image::insert_files(ui, dropped.edit, Some(dropped.position), &dropped.files);
+            }
+        }
         WM_DROPFILES => drop::dropped_on_window(hwnd, wparam),
         WM_COPYDATA => return session::receive(ui, lparam) as LRESULT,
         session::WM_OPEN_PATH => {
@@ -369,7 +405,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             tabs::open_path(ui, &path);
         }
         WM_INITMENUPOPUP => update_menu(ui, wparam as HMENU),
-        WM_CONTEXTMENU if wparam as HWND == ui.view() => {
+        WM_CONTEXTMENU if wparam as HWND == ui.view() && !viewer::is_shown() => {
             let (mut x, mut y) = (lparam as i16 as i32, (lparam >> 16) as i16 as i32);
             if lparam == -1 {
                 let mut caret: POINT = zeroed();
@@ -411,10 +447,12 @@ unsafe fn close_window(ui: Ui) {
 }
 
 unsafe fn command(ui: Ui, id: u16) {
+    // O visualizador de imagens fica por cima do editor: qualquer comando o fecha antes.
+    viewer::close();
     let previewing = preview::is_shown();
     match id {
         // A visão formatada é só leitura: nada mexe no texto escondido atrás dela.
-        UNDO | REDO | CUT | PASTE | DELETE | DATE_TIME if previewing => {}
+        UNDO | REDO | CUT | PASTE | DELETE | DATE_TIME | INSERT_IMAGE if previewing => {}
         // Buscar e ir para linha são do código.
         FIND | FIND_NEXT | FIND_PREVIOUS | REPLACE | GO_TO if previewing => {
             tabs::toggle_preview(ui);
@@ -466,17 +504,25 @@ unsafe fn command(ui: Ui, id: u16) {
         REDO => {
             send(ui.edit(), SCI_REDO, 0, 0);
         }
+        // Os selos de imagem são protegidos no editor: estes comandos os tratam como blocos.
         CUT => {
-            send(ui.edit(), SCI_CUTALLOWLINE, 0, 0);
+            editor::around_badges(ui.edit(), true, || send(ui.edit(), SCI_CUTALLOWLINE, 0, 0));
         }
         COPY => {
             send(ui.edit(), SCI_COPYALLOWLINE, 0, 0);
         }
         PASTE => {
-            send(ui.edit(), SCI_PASTE, 0, 0);
+            if !image::paste(ui) {
+                editor::around_badges(ui.edit(), false, || send(ui.edit(), SCI_PASTE, 0, 0));
+            }
         }
         DELETE => {
-            send(ui.edit(), SCI_CLEAR, 0, 0);
+            editor::around_badges(ui.edit(), false, || send(ui.edit(), SCI_CLEAR, 0, 0));
+        }
+        INSERT_IMAGE => {
+            if let Some(path) = image::choose(ui) {
+                image::insert_files(ui, ui.edit(), None, &[path]);
+            }
         }
         SELECT_ALL => {
             send(ui.edit(), SCI_SELECTALL, 0, 0);
@@ -609,6 +655,7 @@ unsafe fn save(ui: Ui, ask_path: bool) -> bool {
             None => return false,
         },
     };
+    image::bring_along(ui, &path);
     let text = editor::get_text(ui.edit());
     let mut format = tabs::format();
     let bytes = document::encode(&text, format).or_else(|e| {
@@ -717,7 +764,10 @@ unsafe fn open_link(ui: Ui, url: &str) {
         Some(base) => base.join(&path),
         None => PathBuf::from(&path),
     };
-    if full.is_file() {
+    if full.is_file() && crate::images::is_image(&full) {
+        let title = full.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+        viewer::show(ui, &full, &title);
+    } else if full.is_file() {
         tabs::open_path(ui, &full);
     } else {
         message(ui.main, &format!("O link aponta para {}, que não foi encontrado.", full.display()), MB_ICONINFORMATION);
@@ -744,7 +794,9 @@ unsafe fn layout(ui: Ui) {
     find::place(ui, bars, status.right);
     let top = bars + find::height(ui);
     MoveWindow(ui.edit(), 0, top, status.right, (status.top - top).max(0), 1);
-    preview::place(ui, RECT { left: 0, top, right: status.right, bottom: status.top.max(top) });
+    let view = RECT { left: 0, top, right: status.right, bottom: status.top.max(top) };
+    preview::place(ui, view);
+    viewer::place(view);
     editor::set_margin(ui.edit(), scale(ui, 6));
     InvalidateRect(ui.main, null(), 0);
 }
@@ -761,7 +813,7 @@ unsafe fn set_zoom(ui: Ui, percent: i32) {
 
 /// Ctrl + roda do mouse. Touchpads mandam frações de um passo (120), daí o acumulador.
 unsafe fn wheel_zoom(ui: Ui, msg: &MSG) -> bool {
-    if msg.message != WM_MOUSEWHEEL || msg.hwnd != ui.view() || msg.wParam & 8 == 0 {
+    if msg.message != WM_MOUSEWHEEL || msg.hwnd != ui.view() || msg.wParam & 8 == 0 || viewer::is_shown() {
         return false;
     }
     let total = WHEEL.get() + (msg.wParam >> 16) as i16 as i32;
@@ -926,6 +978,7 @@ unsafe fn create_menu() -> (HMENU, HMENU, HMENU) {
     separator(edit);
     item(edit, SELECT_ALL, "&Selecionar tudo\tCtrl+A");
     item(edit, DATE_TIME, "&Hora/Data\tF5");
+    item(edit, INSERT_IMAGE, "Inserir i&magem...");
 
     separator(edit);
     let lines = popup(edit, "Lin&has");
@@ -1021,8 +1074,8 @@ unsafe fn update_menu(ui: Ui, menu: HMENU) {
     enable(DELETE, writable && !editor::selection(ui.edit()).is_empty());
     enable(UNDO, writable && send(ui.edit(), SCI_CANUNDO, 0, 0) != 0);
     enable(REDO, writable && send(ui.edit(), SCI_CANREDO, 0, 0) != 0);
-    enable(PASTE, writable && send(ui.edit(), SCI_CANPASTE, 0, 0) != 0);
-    for id in [CUT, DATE_TIME].into_iter().chain(NEXT_MATCH..=LINE_ABOVE) {
+    enable(PASTE, writable && (send(ui.edit(), SCI_CANPASTE, 0, 0) != 0 || image::can_paste()));
+    for id in [CUT, DATE_TIME, INSERT_IMAGE].into_iter().chain(NEXT_MATCH..=LINE_ABOVE) {
         enable(id, writable);
     }
     enable(PREVIEW, tabs::with(|tab| tab.is_markdown()));

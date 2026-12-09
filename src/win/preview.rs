@@ -79,7 +79,7 @@ pub unsafe fn is_shown() -> bool {
 pub unsafe fn show(ui: Ui, fraction: f32) {
     if PREVIEW.get().is_null() {
         let hwnd = create(ui.main);
-        drop::install(ui.main, hwnd);
+        drop::install(ui.main, hwnd, false);
         PREVIEW.set(hwnd);
         restyle(ui);
     }

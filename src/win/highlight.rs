@@ -1,8 +1,9 @@
 //! Cores do Markdown no editor. Sem lexer, o Scintilla pede (SCN_STYLENEEDED) que o app
 //! pinte o trecho que vai aparecer; pintamos linha a linha com `markdown::style_line`.
+//! Nos outros arquivos só há os selos de imagem (`markdown::style_plain`).
 
 use super::send;
-use crate::markdown::{style_line, Kind};
+use crate::markdown::{style_line, style_plain, Kind};
 use crate::scintilla::*;
 use std::ptr::null;
 use windows_sys::core::w;
@@ -47,16 +48,25 @@ pub unsafe fn style_needed(edit: HWND, end: isize) {
     let len = (stop - start).max(0) as usize;
     send(edit, SCI_STARTSTYLING, start as usize, 0);
     let mut styles = vec![Kind::Text as u8; len];
-    if is_markdown(edit) && len > 0 {
+    if len > 0 {
         let pointer = send(edit, SCI_GETRANGEPOINTER, start as usize, len as isize) as *const u8;
-        let text = std::slice::from_raw_parts(pointer, len).to_vec();
-        let mut state = if first > 0 { send(edit, SCI_GETLINESTATE, first as usize - 1, 0) as i32 } else { 0 };
-        let (mut offset, mut line) = (0, first as usize);
-        for chunk in text.split_inclusive(|&b| b == b'\n') {
-            state = style_line(chunk, state, &mut styles[offset..offset + chunk.len()]);
-            send(edit, SCI_SETLINESTATE, line, state as isize);
-            offset += chunk.len();
-            line += 1;
+        // Vale até a próxima mudança no texto, e nada aqui muda o texto.
+        let text = std::slice::from_raw_parts(pointer, len);
+        if is_markdown(edit) {
+            let mut state = if first > 0 { send(edit, SCI_GETLINESTATE, first as usize - 1, 0) as i32 } else { 0 };
+            let (mut offset, mut line) = (0, first as usize);
+            for chunk in text.split_inclusive(|&b| b == b'\n') {
+                state = style_line(chunk, state, &mut styles[offset..offset + chunk.len()]);
+                send(edit, SCI_SETLINESTATE, line, state as isize);
+                offset += chunk.len();
+                line += 1;
+            }
+        } else if text.windows(2).any(|pair| pair == b"![") {
+            let mut offset = 0;
+            for chunk in text.split_inclusive(|&b| b == b'\n') {
+                style_plain(chunk, &mut styles[offset..offset + chunk.len()]);
+                offset += chunk.len();
+            }
         }
     }
     send(edit, SCI_SETSTYLINGEX, len, styles.as_ptr() as isize);
@@ -78,6 +88,7 @@ pub unsafe fn define_styles(edit: HWND, dark: bool, background: COLORREF, code_b
             Kind::Quote => (pick(0x6A6057, 0x55996A), false, true, false),
             Kind::ListMarker => (pick(0x003895, 0xE69667), true, false, false),
             Kind::Markup | Kind::Strike => (markup, false, false, false),
+            Kind::ImageIcon | Kind::ImageHidden | Kind::ImageTitle => continue,
         };
         let style = kind as usize;
         if color != COLORREF::MAX {
@@ -89,6 +100,42 @@ pub unsafe fn define_styles(edit: HWND, dark: bool, background: COLORREF, code_b
         let fence = kind == Kind::Fence;
         send(edit, SCI_STYLESETBACK, style, if fence { code_back } else { background } as isize);
         send(edit, SCI_STYLESETEOLFILLED, style, fence as isize);
+    }
+    define_badge(edit, dark);
+}
+
+/// Selo de imagem: um ícone e o título sobre um fundo colorido; o resto da referência
+/// (`[` e `](caminho)`) fica invisível. O Scintilla trata texto invisível como protegido: não
+/// deixa o cursor entrar nem apagar. Por isso `editor` cuida de apagar o selo inteiro.
+unsafe fn define_badge(edit: HWND, dark: bool) {
+    let pick = |light: COLORREF, dark_color: COLORREF| if dark { dark_color } else { light };
+    let (back, fore) = (pick(0xF7E9DC, 0x55402C), pick(0x9A4E12, 0xFFD3A6));
+    let size = send(edit, SCI_STYLEGETSIZEFRACTIONAL, STYLE_DEFAULT, 0);
+    for kind in [Kind::ImageIcon, Kind::ImageHidden, Kind::ImageTitle] {
+        let style = kind as usize;
+        send(edit, SCI_STYLESETBACK, style, back as isize);
+        send(edit, SCI_STYLESETFORE, style, fore as isize);
+        send(edit, SCI_STYLESETHOTSPOT, style, 1);
+    }
+    // O `!` aparece como o ícone de imagem da fonte de símbolos do Windows, um pouco menor para
+    // não aumentar a altura de todas as linhas; o resto escondido aparece como um espaço, de margem.
+    let icon = Kind::ImageIcon as usize;
+    send(edit, SCI_STYLESETFONT, icon, c"Segoe MDL2 Assets".as_ptr() as isize);
+    send(edit, SCI_STYLESETSIZEFRACTIONAL, icon, size * 85 / 100);
+    send(edit, SCI_STYLESETINVISIBLEREPRESENTATION, icon, ICON.as_ptr() as isize);
+    let hidden = Kind::ImageHidden as usize;
+    send(edit, SCI_STYLESETINVISIBLEREPRESENTATION, hidden, c" ".as_ptr() as isize);
+    reveal_badges(edit, false);
+}
+
+/// U+E8B9, "Picture" na Segoe MDL2 Assets, em UTF-8.
+const ICON: &[u8] = b"\xEE\xA2\xB9\0";
+
+/// Mostra ou esconde o que o selo esconde. Escondido, o Scintilla recusa apagar ou substituir;
+/// `editor` revela durante as edições que pegam selos inteiros, sem redesenhar no meio.
+pub unsafe fn reveal_badges(edit: HWND, reveal: bool) {
+    for kind in [Kind::ImageIcon, Kind::ImageHidden] {
+        send(edit, SCI_STYLESETVISIBLE, kind as usize, reveal as isize);
     }
 }
 

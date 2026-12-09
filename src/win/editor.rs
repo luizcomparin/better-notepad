@@ -3,7 +3,9 @@
 //! Dentro dele o texto é UTF-8 com "\r\n" (assim o que se copia serve a qualquer programa do
 //! Windows); fora, é `str` com '\n'. Posições são em bytes do texto interno.
 
-use super::send;
+use super::{highlight, send};
+use crate::images;
+use crate::markdown::Kind;
 use crate::scintilla::*;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -15,7 +17,9 @@ use windows_sys::core::w;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_DELETE;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, VK_BACK, VK_CONTROL, VK_DELETE, VK_INSERT, VK_RETURN, VK_SHIFT, VK_TAB,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 #[derive(Clone, Copy)]
@@ -86,6 +90,8 @@ pub unsafe fn create(parent: HWND, style: u32) -> HWND {
     send(edit, SCI_SETMULTIPASTE, SC_MULTIPASTE_EACH, 0);
     send(edit, SCI_SETRECTANGULARSELECTIONMODIFIER, SCMOD_ALT, 0);
     send(edit, SCI_SETVIRTUALSPACEOPTIONS, SCVS_RECTANGULARSELECTION, 0);
+    // Parar o mouse sobre um selo de imagem mostra a miniatura (SCN_DWELLSTART).
+    send(edit, SCI_SETMOUSEDWELLTIME, 400, 0);
     // Começa vazio e salvo; um handle reaproveitado não herda o resumo de outro editor.
     set_saved(edit);
     edit
@@ -294,6 +300,13 @@ unsafe fn replace(edit: HWND, range: Range, with: &[u8]) {
 /// substituído, para recargas seguidas (um log, por exemplo) ocuparem pouca memória.
 /// Devolve o tamanho do que ficou guardado no histórico.
 pub unsafe fn reload_text(edit: HWND, text: &str) -> usize {
+    let changed = change_text(edit, text);
+    set_saved(edit);
+    changed
+}
+
+/// Como `reload_text`, mas o texto continua alterado: é uma edição como outra qualquer.
+pub unsafe fn change_text(edit: HWND, text: &str) -> usize {
     let old = all_bytes(edit);
     let new = to_internal(text).into_bytes();
     let (start, end) = common_ends(&old, &new);
@@ -306,7 +319,6 @@ pub unsafe fn reload_text(edit: HWND, text: &str) -> usize {
         send(edit, SCI_SETSELECTION, caret.min(last) as usize, anchor.min(last));
         send(edit, SCI_SETFIRSTVISIBLELINE, line as usize, 0);
     }
-    set_saved(edit);
     removed + inserted.len()
 }
 
@@ -329,7 +341,171 @@ fn common_ends(old: &[u8], new: &[u8]) -> (usize, usize) {
 /// Insere texto no lugar da seleção, com desfazer.
 pub unsafe fn insert(edit: HWND, text: &str) {
     let text = to_internal(text) + "\0";
-    one_step(edit, || send(edit, SCI_REPLACESEL, 0, text.as_ptr() as isize));
+    around_badges(edit, false, || one_step(edit, || send(edit, SCI_REPLACESEL, 0, text.as_ptr() as isize)));
+}
+
+/// Insere em `position` e põe o cursor logo depois, num só passo de desfazer.
+pub unsafe fn insert_at(edit: HWND, position: isize, text: &str) {
+    let text = to_internal(text);
+    let position = position.clamp(0, length(edit) as isize);
+    one_step(edit, || replace(edit, Range::caret(position), text.as_bytes()));
+    select(edit, Range::caret(position + text.len() as isize));
+    send(edit, SCI_SCROLLCARET, 0, 0);
+}
+
+// ---------- Selos de imagem ----------
+
+// Um selo é uma referência `![título](caminho)` com o `[` e o `](caminho)` invisíveis (ver
+// `highlight`). O Scintilla protege texto invisível: o cursor pula por cima, e apagar, recortar ou
+// digitar sobre uma seleção que o contenha simplesmente não acontece. Aqui o selo passa a se
+// comportar como um bloco: Backspace e Delete o apagam inteiro, e uma seleção que pegue parte dele
+// passa a pegá-lo inteiro. Tudo pelo desfazer comum, então Ctrl+Z traz o selo de volta.
+
+/// Um selo no texto. Posições do texto interno.
+pub struct Badge {
+    pub range: Range,
+    pub title: Range,
+    /// O que está entre os parênteses, como escrito.
+    pub target: String,
+}
+
+unsafe fn kind_at(edit: HWND, position: isize) -> Kind {
+    if position < 0 {
+        return Kind::Text;
+    }
+    let style = send(edit, SCI_GETSTYLEAT, position as usize, 0) as usize;
+    Kind::ALL.get(style).copied().unwrap_or(Kind::Text)
+}
+
+/// O selo do caractere em `position`.
+pub unsafe fn badge_at(edit: HWND, position: isize) -> Option<Badge> {
+    if !kind_at(edit, position).is_image() {
+        return None;
+    }
+    let line = send(edit, SCI_LINEFROMPOSITION, position as usize, 0) as usize;
+    let start = send(edit, SCI_POSITIONFROMLINE, line, 0);
+    let text = bytes(edit, Range { start, end: send(edit, SCI_GETLINEENDPOSITION, line, 0) });
+    let offset = (position - start) as usize;
+    let found = images::all(&text).into_iter().find(|r| r.start <= offset && offset < r.end)?;
+    let at = |i: usize| start + i as isize;
+    Some(Badge {
+        range: Range { start: at(found.start), end: at(found.end) },
+        title: Range { start: at(found.title.start), end: at(found.title.end) },
+        target: String::from_utf8_lossy(&text[found.target]).into_owned(),
+    })
+}
+
+/// Teclas que mexeriam num selo. Devolve `true` se a tecla já foi tratada.
+pub unsafe fn badge_key(edit: HWND, msg: &MSG) -> bool {
+    let down = |key: u16| unsafe { GetKeyState(key as i32) < 0 };
+    let key = msg.wParam as u16;
+    let cut = (down(VK_CONTROL) && key == b'X' as u16) || (down(VK_SHIFT) && key == VK_DELETE);
+    let edits = match msg.message {
+        WM_CHAR => msg.wParam >= 32 && msg.wParam != 127,
+        WM_KEYDOWN => {
+            matches!(key, VK_BACK | VK_DELETE | VK_RETURN | VK_TAB)
+                || cut
+                || (down(VK_CONTROL) && key == b'V' as u16)
+                || (down(VK_SHIFT) && key == VK_INSERT)
+        }
+        _ => false,
+    };
+    if !edits {
+        return false;
+    }
+    let single = send(edit, SCI_GETSELECTIONS, 0, 0) == 1 && selection(edit).is_empty();
+    if msg.message == WM_KEYDOWN && single && !cut && (key == VK_BACK || key == VK_DELETE) {
+        return erase_badge(edit, key == VK_BACK);
+    }
+    if !take_whole_badges(edit, cut) {
+        return false;
+    }
+    with_badges_revealed(edit, || {
+        TranslateMessage(msg);
+        DispatchMessageW(msg);
+    });
+    true
+}
+
+/// Backspace ou Delete encostado num selo apaga o selo inteiro. Devolve `false` se não há selo.
+unsafe fn erase_badge(edit: HWND, backward: bool) -> bool {
+    let caret = selection(edit).start;
+    let neighbor = if backward { caret - 1 } else { caret };
+    if !matches!(kind_at(edit, neighbor), Kind::ImageIcon | Kind::ImageHidden) {
+        return false;
+    }
+    if let Some(badge) = badge_at(edit, neighbor) {
+        // Com o cursor na borda de dentro do título, a tecla não faz nada: apagaria o escondido.
+        if caret == if backward { badge.range.end } else { badge.range.start } {
+            let range = badge.range;
+            one_step(edit, || send(edit, SCI_DELETERANGE, range.start as usize, range.end - range.start));
+            select(edit, Range::caret(range.start));
+        }
+    }
+    true
+}
+
+/// Estende as seleções que pegam parte de um selo para o selo inteiro. Devolve se alguma pega um
+/// selo; com `whole_line`, uma seleção vazia vale pela linha (Ctrl+X sem seleção recorta a linha).
+unsafe fn take_whole_badges(edit: HWND, whole_line: bool) -> bool {
+    let mut any = false;
+    let rectangle = send(edit, SCI_SELECTIONISRECTANGLE, 0, 0) != 0;
+    for n in 0..send(edit, SCI_GETSELECTIONS, 0, 0) as usize {
+        let (anchor, caret) = (send(edit, SCI_GETSELECTIONNANCHOR, n, 0), send(edit, SCI_GETSELECTIONNCARET, n, 0));
+        let (mut start, mut end) = (anchor.min(caret), anchor.max(caret));
+        if start == end {
+            if whole_line {
+                let line = send(edit, SCI_LINEFROMPOSITION, start as usize, 0) as usize;
+                let lines = Range { start: send(edit, SCI_POSITIONFROMLINE, line, 0), end: send(edit, SCI_GETLINEENDPOSITION, line, 0) };
+                any |= has_badge_text(edit, lines);
+            }
+            continue;
+        }
+        // Mexer só no título de um selo é editar texto comum.
+        let (first, last) = (start, end);
+        let in_title = |badge: &Badge| badge.title.start <= first && last <= badge.title.end;
+        if !rectangle {
+            if let Some(badge) = badge_at(edit, start).filter(|b| b.range.start < start && !in_title(b)) {
+                start = badge.range.start;
+            }
+            if let Some(badge) = badge_at(edit, end - 1).filter(|b| end < b.range.end && !in_title(b)) {
+                end = badge.range.end;
+            }
+            let (anchor, caret) = if caret >= anchor { (start, end) } else { (end, start) };
+            send(edit, SCI_SETSELECTIONNANCHOR, n, anchor);
+            send(edit, SCI_SETSELECTIONNCARET, n, caret);
+        }
+        any |= has_badge_text(edit, Range { start, end });
+    }
+    any
+}
+
+/// O trecho tem algo que pode ser um selo. Sem copiar o texto.
+unsafe fn has_badge_text(edit: HWND, range: Range) -> bool {
+    let len = (range.end - range.start).max(0) as usize;
+    if len < 2 {
+        return false;
+    }
+    let pointer = send(edit, SCI_GETRANGEPOINTER, range.start as usize, len as isize) as *const u8;
+    std::slice::from_raw_parts(pointer, len).windows(2).any(|pair| pair == b"![")
+}
+
+/// Faz `f` com os selos à mostra, para o Scintilla aceitar apagá-los. Volta a escondê-los antes
+/// do próximo desenho.
+unsafe fn with_badges_revealed<R>(edit: HWND, f: impl FnOnce() -> R) -> R {
+    highlight::reveal_badges(edit, true);
+    let result = f();
+    highlight::reveal_badges(edit, false);
+    result
+}
+
+/// Faz `f` (recortar, colar, excluir) tratando os selos da seleção como blocos.
+pub unsafe fn around_badges<R>(edit: HWND, whole_line: bool, f: impl FnOnce() -> R) -> R {
+    if take_whole_badges(edit, whole_line) {
+        with_badges_revealed(edit, f)
+    } else {
+        f()
+    }
 }
 
 // ---------- Seleção e linhas ----------
@@ -368,6 +544,10 @@ pub unsafe fn replace_lines(edit: HWND, lines: Range, text: &str, anchor: usize,
 
 pub unsafe fn selected_text(edit: HWND) -> String {
     to_external(&bytes(edit, selection(edit)))
+}
+
+pub unsafe fn text_in(edit: HWND, range: Range) -> String {
+    to_external(&bytes(edit, range))
 }
 
 /// Linha e coluna do cursor, contando linhas do arquivo e não as da quebra automática.
@@ -653,6 +833,87 @@ mod tests {
     unsafe fn undo(edit: HWND) -> String {
         send(edit, SCI_UNDO, 0, 0);
         get_text(edit)
+    }
+
+    /// Editor com selos pintados, como no app.
+    unsafe fn badges(text: &str) -> HWND {
+        let edit = editor(text);
+        highlight::define_styles(edit, false, 0xFFFFFF, 0xEEEEEE);
+        highlight::style_needed(edit, length(edit) as isize);
+        edit
+    }
+
+    unsafe fn press(edit: HWND, message: u32, key: u16) -> bool {
+        let msg = MSG { hwnd: edit, message, wParam: key as usize, ..zeroed() };
+        badge_key(edit, &msg) || {
+            DispatchMessageW(&msg);
+            false
+        }
+    }
+
+    #[test]
+    fn badges_are_erased_whole_and_come_back_with_undo() {
+        unsafe {
+            let text = "a ![Foto](x.png) b";
+            let edit = badges(text);
+            let (start, end) = (2, 16);
+            assert!(badge_at(edit, 5).is_some_and(|b| b.range == Range { start, end } && b.target == "x.png"));
+            assert!(badge_at(edit, 0).is_none());
+
+            // Sem o tratamento, o Scintilla não apaga nada: o texto escondido é protegido.
+            select(edit, Range::caret(end));
+            DispatchMessageW(&MSG { hwnd: edit, message: WM_KEYDOWN, wParam: VK_BACK as usize, ..zeroed() });
+            assert_eq!(get_text(edit), text);
+
+            assert!(press(edit, WM_KEYDOWN, VK_BACK));
+            assert_eq!(get_text(edit), "a  b");
+            assert_eq!(undo(edit), text);
+
+            // O texto que volta com o desfazer é pintado no próximo desenho.
+            highlight::style_needed(edit, length(edit) as isize);
+            select(edit, Range::caret(start));
+            assert!(press(edit, WM_KEYDOWN, VK_DELETE));
+            assert_eq!(get_text(edit), "a  b");
+            assert_eq!(undo(edit), text);
+
+            // Na borda de dentro do título, a tecla não apaga o que está escondido.
+            highlight::style_needed(edit, length(edit) as isize);
+            select(edit, Range::caret(4));
+            assert!(press(edit, WM_KEYDOWN, VK_BACK));
+            assert_eq!(get_text(edit), text);
+            // No meio do título, é texto comum.
+            select(edit, Range::caret(5));
+            assert!(!press(edit, WM_KEYDOWN, VK_BACK));
+            assert_eq!(get_text(edit), "a ![oto](x.png) b");
+            DestroyWindow(edit);
+        }
+    }
+
+    #[test]
+    fn selections_take_whole_badges() {
+        unsafe {
+            let text = "a ![Foto](x.png) b";
+            let edit = badges(text);
+            // Do "a" até o meio do título: leva o selo inteiro.
+            select(edit, Range { start: 0, end: 7 });
+            assert!(press(edit, WM_KEYDOWN, VK_DELETE));
+            assert_eq!(get_text(edit), " b");
+            assert_eq!(undo(edit), text);
+
+            // Digitar sobre uma seleção com o selo.
+            highlight::style_needed(edit, length(edit) as isize);
+            select(edit, Range { start: 1, end: 17 });
+            assert!(press(edit, WM_CHAR, b'z' as u16));
+            assert_eq!(get_text(edit), "azb");
+            assert_eq!(undo(edit), text);
+
+            // Só dentro do título: edição comum.
+            highlight::style_needed(edit, length(edit) as isize);
+            select(edit, Range { start: 6, end: 8 });
+            assert!(!press(edit, WM_KEYDOWN, VK_DELETE));
+            assert_eq!(get_text(edit), "a ![Fo](x.png) b");
+            DestroyWindow(edit);
+        }
     }
 
     /// O que entra no editor tem de sair idêntico.

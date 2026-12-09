@@ -68,6 +68,14 @@ pub const SCI_GETSELECTIONS: u32 = 2570;
 pub const SCI_SETSELECTION: u32 = 2572;
 pub const SCI_ADDSELECTION: u32 = 2573;
 pub const SCI_GETSELECTIONNCARET: u32 = 2577;
+pub const SCI_GETSELECTIONNANCHOR: u32 = 2579;
+pub const SCI_SETSELECTIONNCARET: u32 = 2576;
+pub const SCI_SETSELECTIONNANCHOR: u32 = 2578;
+pub const SCI_POSITIONFROMPOINT: u32 = 2022;
+pub const SCI_POINTYFROMPOSITION: u32 = 2165;
+pub const SCI_POINTXFROMPOSITION: u32 = 2164;
+pub const SCI_TEXTHEIGHT: u32 = 2279;
+pub const SCI_SETMOUSEDWELLTIME: u32 = 2264;
 pub const SCI_SETVIRTUALSPACEOPTIONS: u32 = 2596;
 pub const SCI_SETRECTANGULARSELECTIONMODIFIER: u32 = 2598;
 pub const SCI_SETMULTIPASTE: u32 = 2614;
@@ -95,6 +103,11 @@ pub const SCI_STYLESETBOLD: u32 = 2053;
 pub const SCI_STYLESETEOLFILLED: u32 = 2057;
 pub const SCI_STYLESETUNDERLINE: u32 = 2059;
 pub const SCI_DOCLINEFROMVISIBLE: u32 = 2221;
+pub const SCI_GETSTYLEAT: u32 = 2010;
+pub const SCI_STYLEGETSIZEFRACTIONAL: u32 = 2062;
+pub const SCI_STYLESETVISIBLE: u32 = 2074;
+pub const SCI_STYLESETINVISIBLEREPRESENTATION: u32 = 2256;
+pub const SCI_STYLESETHOTSPOT: u32 = 2409;
 
 // Aparência
 pub const SCI_STYLECLEARALL: u32 = 2050;
@@ -143,12 +156,32 @@ pub const SC_ELEMENT_CARET_ADDITIONAL: usize = 41;
 pub const SCN_UPDATEUI: u32 = 2007;
 pub const SCN_MODIFIED: u32 = 2008;
 pub const SCN_STYLENEEDED: u32 = 2000;
+pub const SCN_DWELLSTART: u32 = 2016;
+pub const SCN_DWELLEND: u32 = 2017;
+pub const SCN_HOTSPOTRELEASECLICK: u32 = 2027;
 
-/// Começo de SCNotification: o resto não usamos.
+/// SCNotification, até os campos que usamos.
 #[repr(C)]
 pub struct Notification {
     pub header: NMHDR,
     pub position: isize,
+    pub ch: i32,
+    pub modifiers: i32,
+    pub modification_type: i32,
+    pub text: *const u8,
+    pub length: isize,
+    pub lines_added: isize,
+    pub message: i32,
+    pub wparam: usize,
+    pub lparam: isize,
+    pub line: isize,
+    pub fold_level_now: i32,
+    pub fold_level_prev: i32,
+    pub margin: i32,
+    pub list_type: i32,
+    /// Ponto do mouse em SCN_DWELLSTART, na área do editor.
+    pub x: i32,
+    pub y: i32,
 }
 
 /// Sci_RangeToFormatFull.

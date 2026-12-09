@@ -9,6 +9,7 @@ use super::preview;
 use super::prompt;
 use super::session;
 use super::theme;
+use super::viewer;
 use super::{confirm_discard, layout, message, scale, send, update_title, wide, Ui, WRAPPED};
 use crate::document::{self, Format, Stamp};
 use crate::markdown;
@@ -360,13 +361,14 @@ pub fn previewing() -> bool {
 
 unsafe fn create_editor(ui: Ui) -> HWND {
     let edit = editor::create(ui.main, WS_CHILD);
-    drop::install(ui.main, edit);
+    drop::install(ui.main, edit, true);
     theme::style_editor(edit);
     editor::set_wrap(edit, WRAPPED.get());
     edit
 }
 
 pub unsafe fn activate(ui: Ui, index: usize) {
+    viewer::close();
     let (id, mut edit, pending, group) = TABS.with_borrow_mut(|tabs| {
         let tab = &mut tabs[index];
         (tab.id, tab.edit, tab.pending.take(), tab.group)

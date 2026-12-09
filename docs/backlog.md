@@ -25,6 +25,7 @@ Implementado, mas nunca testado no app real:
 - Desligar o Windows com o app aberto.
 - Botão "Abrir pasta" da barra do caminho e Arquivo > Abrir pasta do arquivo (abririam o Explorer na tela do usuário; o desenho da barra foi visto).
 - Grupos de abas: arrastar com o mouse de verdade (testado com mensagens enviadas ao app, inclusive soltar na pílula e arrastar o grupo) e os menus abertos com o mouse (testados pelo teclado). Recolher, expandir, cores, diálogo de nome, Ctrl+Tab e a gravação no banco foram vistos funcionando.
+- Imagens no texto: colar (print, imagem copiada do navegador, arquivo copiado no Explorer), para não mexer na área de transferência do usuário; a miniatura ao parar o mouse (criada no tamanho certo, mas some sem o mouse de verdade); arrastar uma imagem do Explorer (há teste automático simulando); Editar > Inserir imagem; salvar uma aba sem arquivo ou em outra pasta levando as imagens (testado sem janela, com arquivos de verdade); arrastar para mover e duplo clique no visualizador. Selos em `.md` e `.txt`, clique abrindo o visualizador, zoom pela roda, Esc, Backspace apagando o selo inteiro e Desfazer trazendo-o de volta foram vistos funcionando, por mensagens enviadas ao app.
 
 ## Limitações conhecidas
 
@@ -42,7 +43,7 @@ Implementado, mas nunca testado no app real:
 - As margens e a impressora escolhidas não são lembradas ao fechar.
 - As barras de abas e de status não são lidas por leitores de tela.
 - **Markdown formatado:**
-  - Imagens aparecem como link `[descrição]`; notas de rodapé e HTML aparecem como texto.
+  - Imagens aparecem como link `[descrição]`; o clique abre o visualizador. Notas de rodapé e HTML aparecem como texto.
   - Só a citação mais interna tem a barra lateral.
   - Localizar e ir para linha voltam para o código; não há busca na visão formatada.
   - Imprimir uma aba formatada imprime o código.
@@ -57,6 +58,14 @@ Implementado, mas nunca testado no app real:
   - O diálogo de nome fica claro no tema escuro, como os outros.
   - A única aba de um grupo não sai dele por arrasto, só pelo menu.
   - O contorno arredondado é desenhado por GDI, sem suavização.
+- **Imagens no texto:**
+  - Clicar no selo, inclusive no título, abre a imagem: para editar o título, use o teclado.
+  - Um selo cuja imagem não existe tem a mesma aparência; o clique e a miniatura avisam.
+  - WebP e HEIC não abrem (o GDI+ não lê); mesmo assim são copiados e viram selo.
+  - Copiar um selo para um arquivo de outra pasta quebra o caminho relativo.
+  - Apagar o selo não apaga o arquivo da imagem, e as imagens na pasta do app nunca são apagadas.
+  - Com vários cursores, Backspace e Delete encostados num selo não fazem nada.
+  - Imprimir mostra a referência `![título](caminho)`.
 - **Cores do Markdown no editor:** títulos sublinhados com `===` ou `---` não são coloridos (só a linha de baixo), nem blocos de código feitos só com recuo.
 
 ## Ideias

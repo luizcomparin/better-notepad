@@ -1,6 +1,7 @@
 //! Markdown: cores para a edição (linha a linha) e conversão para RTF, que é o que a
 //! visão formatada mostra.
 
+use crate::images::{self, Reference};
 use pulldown_cmark::{Alignment, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 /// Extensões tratadas como Markdown.
@@ -50,13 +51,38 @@ pub enum Kind {
     Strike = 10,
     /// Linhas de um bloco de código e as cercas ``` que o delimitam.
     Fence = 11,
+    /// Selo de imagem (`![título](caminho)`, ver `images`): o `!`, que aparece como um ícone.
+    ImageIcon = 12,
+    /// O `[` e o `](caminho)` do selo, que não aparecem.
+    ImageHidden = 13,
+    ImageTitle = 14,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 12] = [
+    pub const ALL: [Kind; 15] = [
         Kind::Text, Kind::Heading, Kind::Emphasis, Kind::Strong, Kind::Code, Kind::LinkText,
         Kind::Url, Kind::Quote, Kind::ListMarker, Kind::Markup, Kind::Strike, Kind::Fence,
+        Kind::ImageIcon, Kind::ImageHidden, Kind::ImageTitle,
     ];
+
+    pub fn is_image(self) -> bool {
+        matches!(self, Kind::ImageIcon | Kind::ImageHidden | Kind::ImageTitle)
+    }
+}
+
+/// Pinta os selos de imagem de uma referência.
+fn paint_image(reference: &Reference, styles: &mut [u8]) {
+    styles[reference.start] = Kind::ImageIcon as u8;
+    styles[reference.start + 1..reference.end].fill(Kind::ImageHidden as u8);
+    styles[reference.title.clone()].fill(Kind::ImageTitle as u8);
+}
+
+/// Linha de um arquivo que não é Markdown: só os selos de imagem.
+pub fn style_plain(line: &[u8], styles: &mut [u8]) {
+    styles.fill(Kind::Text as u8);
+    for reference in images::all(line) {
+        paint_image(&reference, styles);
+    }
 }
 
 /// Estado no fim de uma linha. 0: fora de bloco de código. Dentro, o bit 1 vale 1,
@@ -183,12 +209,12 @@ fn inline(text: &[u8], start: usize, end: usize, base: Kind, styles: &mut [u8]) 
             }
             b'`' => code_span(text, i, end, styles),
             b'*' | b'_' | b'~' => emphasis(text, i, end, styles),
-            b'!' if text.get(i + 1) == Some(&b'[') && i + 1 < end => match link(text, i + 1, end, styles) {
-                Some(next) => {
-                    styles[i] = Kind::Markup as u8;
-                    next
+            b'!' if text.get(i + 1) == Some(&b'[') && i + 1 < end => match images::parse(text, i, end) {
+                Some(reference) => {
+                    paint_image(&reference, styles);
+                    reference.end
                 }
-                None => i + 1,
+                None => image_link(text, i, end, styles),
             },
             b'[' => link(text, i, end, styles).unwrap_or(i + 1),
             b'<' => autolink(text, i, end, styles).unwrap_or(i + 1),
@@ -205,6 +231,17 @@ fn inline(text: &[u8], start: usize, end: usize, base: Kind, styles: &mut [u8]) 
             _ => i + 1,
         };
         i = next.max(i + 1);
+    }
+}
+
+/// Imagem da web, `![texto](https://...)`: pintada como link.
+fn image_link(text: &[u8], i: usize, end: usize, styles: &mut [u8]) -> usize {
+    match link(text, i + 1, end, styles) {
+        Some(next) => {
+            styles[i] = Kind::Markup as u8;
+            next
+        }
+        None => i + 1,
     }
 }
 
@@ -799,6 +836,29 @@ mod tests {
         );
         assert_eq!(kinds("veja https://a.b/c.")[1], span("https://a.b/c", Kind::Url));
         assert_eq!(kinds("~~nao~~")[1], span("nao", Kind::Strike));
+    }
+
+    #[test]
+    fn local_images_become_badges() {
+        let badge = [
+            span("!", Kind::ImageIcon),
+            span("[", Kind::ImageHidden),
+            span("Foto", Kind::ImageTitle),
+            span("](a.png)", Kind::ImageHidden),
+        ];
+        assert_eq!(kinds("![Foto](a.png)"), badge);
+        assert_eq!(kinds("# ![Foto](a.png)")[2..], badge);
+        // Da web, é um link; dentro de código, é código.
+        assert_eq!(kinds("![Foto](https://a.b/c.png)")[0], span("![", Kind::Markup));
+        assert_eq!(kinds("`![Foto](a.png)`")[1], span("![Foto](a.png)", Kind::Code));
+
+        let line = "nota ![Foto](a.png) fim";
+        let mut styles = vec![0; line.len()];
+        style_plain(line.as_bytes(), &mut styles);
+        assert_eq!(styles[..5], [Kind::Text as u8; 5]);
+        assert_eq!(styles[5], Kind::ImageIcon as u8);
+        assert_eq!(styles[7], Kind::ImageTitle as u8);
+        assert_eq!(styles[line.len() - 1], Kind::Text as u8);
     }
 
     #[test]

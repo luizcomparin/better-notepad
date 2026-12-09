@@ -11,10 +11,11 @@ main.rs → win::run
             │    ├─────── highlight (cores do Markdown) ── markdown
             │    ├─────── preview (um RichEdit por janela) ── markdown
             │    └─────── document (arquivos)
+            ├─ image (imagens no texto) ── images, picture (GDI+), viewer (visualizador e miniatura)
             └─ pathbar (caminho), toolbar (barra do Markdown) ── markup, find, goto, prompt, drop, print, theme
 ```
 
-`document`, `store`, `markdown` e `markup` não dependem do Windows, para servirem a outras plataformas. Mantenha assim.
+`document`, `store`, `markdown`, `markup` e `images` não dependem do Windows, para servirem a outras plataformas. Mantenha assim.
 
 O estado da interface fica em `thread_local!`, perto de quem o usa. `Ui` é uma cópia barata dos handles da janela, e `ui.edit()` devolve sempre o editor da aba ativa **naquele momento**, mesmo quando ele está escondido atrás da visão formatada. `ui.view()` devolve o que está à mostra: é o que recebe o foco.
 
@@ -81,6 +82,17 @@ O estado da interface fica em `thread_local!`, perto de quem o usa. `Ui` é uma 
 - **Sublinhado** não existe no Markdown: vira `<u>`, que a visão formatada mostra sublinhado. Ctrl+U sublinha no Markdown e desfaz o último cursor nos outros arquivos (`CTRL_U`).
 - A barra é desenhada por nós, como a de abas. As dicas são um tooltip do Windows (comctl32, carregada só quando a barra aparece pela primeira vez).
 
+**Imagens no texto** (`images`, `image`, `editor`, `viewer`)
+- Uma imagem é guardada como no Markdown, `![título](caminho)`, nos `.md` e também nos `.txt` (escolha do usuário). Só caminhos de arquivo viram selo; imagens da web continuam links.
+- **Selo:** o editor mostra a referência como um ícone e o título sobre um fundo colorido. O `!` é um estilo invisível que aparece como o ícone; o `[` e o `](caminho)`, um estilo invisível que aparece como um espaço (`highlight::define_badge`). Nos Markdown, `markdown::style_line` pinta os selos fora do código; nos outros arquivos, `style_plain` só pinta os selos.
+- **Selo como bloco:** o Scintilla protege texto invisível. O cursor pula o escondido, e apagar ou substituir uma seleção que o contenha não acontece, sem aviso. Por isso, no loop de mensagens, `editor::badge_key` faz Backspace e Delete encostados no selo o apagarem inteiro, e estende para o selo inteiro uma seleção que pegue parte dele, revelando os estilos só durante a tecla. Recortar, colar e excluir pelo menu passam por `around_badges`. Tudo entra no desfazer comum: Ctrl+Z traz o selo de volta. O título é texto comum e pode ser editado pelo teclado.
+- **Entrada:** arrastar imagens para o editor (`drop`, no ponto onde caem), colar (Ctrl+V, Shift+Insert ou Editar > Colar) e Editar > Inserir imagem. A imagem é copiada para a pasta `imagens`, ao lado do arquivo, e o caminho fica relativo. A mesma imagem não é copiada duas vezes; nomes repetidos ganham " (2)".
+- **Colar:** com texto na área de transferência, cola o texto (o Word põe texto e imagem). Senão, um print ou imagem copiada vira um PNG (`imagem-data-hora.png`, título "Imagem colada"), e arquivos de imagem copiados no Explorer são copiados como se arrastados.
+- **Aba sem arquivo:** as imagens vão para `imagens` na pasta do app, com caminho absoluto. Ao salvar, `image::bring_along` as copia para junto do arquivo e reescreve os caminhos; faz o mesmo com as relativas quando o arquivo é salvo em outra pasta. A reescrita entra no desfazer.
+- **Clique** no selo abre o visualizador (`viewer`): uma janela que cobre o editor (ou a visão formatada, quando o clique é num link de imagem nela), com a imagem ajustada à janela, zoom pela roda em torno do mouse, arrastar para mover, duplo clique para 100% e Esc ou clique fora para fechar. Qualquer comando e a troca de aba o fecham.
+- **Miniatura:** parar o mouse 0,4 s sobre um selo (`SCN_DWELLSTART`) mostra a imagem reduzida logo abaixo, numa janela que não toma o foco. Mover o mouse ou digitar a esconde. A última miniatura fica guardada.
+- O GDI+ (`picture`) só é carregado quando uma imagem é aberta, colada ou mostrada.
+
 **Teclado** (loop em `win::run`)
 - A ordem importa: teclas da barra de busca, roda sobre as abas, zoom com a roda, atalhos do app e, por fim, Tab entre os controles da barra.
 
@@ -114,3 +126,4 @@ O estado da interface fica em `thread_local!`, perto de quem o usa. `Ui` é uma 
 6. **Não altere o texto ao tratar `SCN_MODIFIED`.** O Scintilla está no meio da mudança; deixe para `WM_TEXT_CHANGED`.
 7. **Formatação vale para todas as abas.** Fonte, zoom, quebra e tema percorrem `tabs::edits()`, e `create_editor` aplica o mesmo às novas. A visão formatada acompanha por `preview::restyle`.
 8. **A visão formatada é só leitura.** Com ela à mostra, comandos que alteram o texto (desfazer, colar, data, linhas, cursores, formatação do Markdown) não fazem nada, porque mexeriam no editor escondido. Buscar e ir para linha voltam para o código antes.
+9. **Selos de imagem são protegidos no editor.** Comando novo que apague ou substitua a seleção pelas mensagens do Scintilla (`SCI_CLEAR`, `SCI_REPLACESEL`, `SCI_PASTE`...) precisa passar por `editor::around_badges`, senão não faz nada quando a seleção pega um selo. Trocas pelo alvo (`SCI_REPLACETARGET`) e `SCI_DELETERANGE` não são bloqueadas.
