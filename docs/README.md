@@ -21,7 +21,7 @@ Substituto do Bloco de Notas do Windows, o mais leve possível. A leveza é a pr
 - **Stack:** Rust, Win32 nativo (`windows-sys`), editor [Scintilla](https://scintilla.org) compilado junto, SQLite embutido (`rusqlite`). Markdown lido com `pulldown-cmark` e mostrado formatado num RichEdit do próprio Windows. Imagens lidas e gravadas pelo GDI+ do Windows.
 - **Plataforma:** Windows 11 x64. Linux e Mac são desejáveis no futuro.
 - **Idioma:** interface, comentários, commits e documentação em português; identificadores em inglês.
-- **Estado (dezembro de 2026):** v1 completa (paridade com o Bloco de Notas clássico, abas e sessão). Etapa 4, das modificações pedidas pelo usuário, em andamento: conforto nas abas, grupos de abas, arquivos e barra de busca, atalhos de edição do VS Code, Markdown (cores, visão formatada e barra de formatação) e imagens no texto prontos; instalação pendente (ver [backlog.md](backlog.md)).
+- **Estado (dezembro de 2026):** v1 completa (paridade com o Bloco de Notas clássico, abas e sessão). Etapa 4, das modificações pedidas pelo usuário, em andamento: conforto nas abas, grupos de abas, arquivos e barra de busca, atalhos de edição do VS Code, Markdown (cores, visão formatada e barra de formatação), imagens no texto e instalação (`instalar.ps1`) prontos (ver [backlog.md](backlog.md)).
 
 | | Meta | Última medição |
 |---|---|---|
@@ -61,6 +61,7 @@ O usuário achou a abertura rápida. A meta de 50 ms não foi atingida, e quase 
 | `third_party/scintilla` | Código do Scintilla 5.7.0, sem alterações |
 | `build.rs`, `app.rc`, `app.manifest`, `icon.ico` | Ícone, manifesto e opções do linker |
 | `.cargo/config.toml` | CRT estático, para o `.exe` rodar sem instalar nada |
+| `instalar.ps1` | Instala, atualiza e desinstala para o usuário atual: copia o `.exe`, cria o atalho e registra os tipos de arquivo |
 
 ## Onde mexer
 
@@ -85,9 +86,10 @@ O usuário achou a abertura rápida. A meta de 50 ms não foi atingida, e quase 
 cargo test
 cargo clippy --all-targets
 cargo build --release
+powershell -ExecutionPolicy Bypass -File instalar.ps1
 ```
 
-O resultado fica em `target/release/better-notepad.exe`. É o executável que o usuário usa no dia a dia, então recompile em release ao concluir uma mudança. Se o `cargo` não for encontrado, ele está em `%USERPROFILE%\.cargo\bin`.
+O build fica em `target/release/better-notepad.exe`. O usuário usa a cópia instalada em `%LOCALAPPDATA%\Programs\BetterNotepad`, então ao concluir uma mudança rode `instalar.ps1`: ele compila em release e troca o `.exe` instalado, mesmo com o app aberto. Com `-Pasta <dir>` ele só copia os arquivos para outra pasta, sem tocar no registro: use para testar o próprio script. Se o `cargo` não for encontrado, ele está em `%USERPROFILE%\.cargo\bin`.
 
 Antes de abrir o app para testar, leia [Testar o app de verdade](notas.md#testar-o-app-de-verdade).
 

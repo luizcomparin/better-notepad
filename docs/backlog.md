@@ -4,13 +4,13 @@ Nada aqui está aprovado só por estar na lista: confirme com o usuário antes d
 
 ## Pendente
 
-Pedido pelo usuário para registrar e fazer depois:
-
-- **Instalação de verdade.** Hoje o app roda de `target/release`, e um `cargo clean` apagaria o `.exe` em uso. Copiar para uma pasta fixa, com atalho no Menu Iniciar e a opção de abrir `.txt` com ele.
+Pedido pelo usuário para registrar e fazer depois: nada no momento.
 
 ## A conferir
 
 Implementado, mas nunca testado no app real:
+
+- Instalação: escolher o Better Notepad como padrão pelo "Abrir com" e por Aplicativos padrão, abrir um arquivo com duplo clique, o atalho do Menu Iniciar e desinstalar pelas Configurações. Foram vistos: o registro gravado, a cópia instalada e a atualização com o app aberto (numa pasta de teste).
 
 - Janelas de abrir, salvar como, fonte, imprimir e configurar página.
 - Na barra de abas: "×", botão do meio e rolagem com touchpad.
@@ -28,6 +28,8 @@ Implementado, mas nunca testado no app real:
 - Imagens no texto: colar (print, imagem copiada do navegador, arquivo copiado no Explorer), para não mexer na área de transferência do usuário; a miniatura ao parar o mouse (criada no tamanho certo, mas some sem o mouse de verdade); arrastar uma imagem do Explorer (há teste automático simulando); Editar > Inserir imagem; salvar uma aba sem arquivo ou em outra pasta levando as imagens (testado sem janela, com arquivos de verdade); arrastar para mover e duplo clique no visualizador. Selos em `.md` e `.txt`, clique abrindo o visualizador, zoom pela roda, Esc, Backspace apagando o selo inteiro e Desfazer trazendo-o de volta foram vistos funcionando, por mensagens enviadas ao app.
 
 ## Limitações conhecidas
+
+- Sem atualização automática: o app só muda quando `instalar.ps1` roda de novo. O `.exe` não é assinado.
 
 - No tema escuro, avisos e diálogos (abrir, fonte, imprimir, ir para linha) continuam claros.
 - Mudanças no disco só são notadas na aba ativa, e nunca em pastas de rede (nesse caso, o aviso vem ao salvar).

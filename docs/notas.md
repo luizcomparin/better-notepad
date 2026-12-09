@@ -23,6 +23,7 @@
 | Imagem no texto como selo (ícone e título), e não a imagem dentro da linha | O Scintilla só desenha texto, e não alteramos o código dele. O selo é o próprio `![título](caminho)` com partes invisíveis; a imagem aparece ao clicar (visualizador) ou ao parar o mouse (miniatura). Pedido do usuário |
 | Imagens copiadas para a pasta `imagens`, ao lado do arquivo, com caminho relativo | Escolha do usuário: a pasta pode ser copiada inteira, e o Markdown abre igual no GitHub e no VS Code. Também nos `.txt`, onde outros programas mostram o texto da referência |
 | GDI+ para ler e gravar imagens, e não o WIC | O GDI+ tem funções C comuns; o WIC exigiria declarar interfaces COM à mão. Vem no Windows e é carregado sob demanda. O preço: não lê WebP nem HEIC |
+| Instalação por um script PowerShell, por usuário (`HKCU`), e não um instalador (MSI, Inno Setup) nem atualização automática | O usuário compila do código: atualizar é rodar o script de novo. Sem administrador, sem ferramenta extra e sem publicar versões. Escolha do usuário |
 | Gravar no próprio arquivo, sem arquivo temporário | Preserva permissões e links. O espaço é reservado antes, para disco cheio não destruir o conteúdo |
 
 ## Scintilla
@@ -77,6 +78,14 @@
 - `LoadImageW` recebe o número do ícone como ponteiro, com `without_provenance(1)`. Trocar por `ptr::dangling::<u16>()`, como o clippy sugere para `1 as *const u16`, daria 2 e quebraria o ícone.
 - **"Acesso negado" ao compilar em release:** o usuário está com o app aberto. Não o feche: mova `target/release/better-notepad.exe` para outra pasta (o Windows permite mover um `.exe` em uso) e compile de novo.
 - Compilar exige o Build Tools da Microsoft, com o componente de C++ e o SDK do Windows.
+
+## Instalação
+
+- **O app não pode se tornar o padrão sozinho.** Desde o Windows 8, a escolha fica guardada com um hash que só o próprio Windows gera (`UserChoice`). O script só registra o app (ProgIDs `BetterNotepad.Texto` e `BetterNotepad.Markdown`, `OpenWithProgids`, `Applications\better-notepad.exe` e `RegisteredApplications`); o usuário escolhe pelo "Abrir com" ou por Aplicativos padrão.
+- **Atualizar com o app aberto:** o `.exe` em uso não pode ser sobrescrito, mas pode ser renomeado (`better-notepad.antigo-*.exe`). Essas cópias são apagadas na instalação seguinte, quando já não estão em uso. O caminho do `.exe` nunca muda, para a associação continuar valendo.
+- **`instalar.ps1` precisa de BOM UTF-8.** O PowerShell 5.1 lê um script sem BOM como ANSI e estraga os acentos.
+- O script se copia para a pasta instalada, porque a desinstalação pelas Configurações o chama de lá.
+- Abrir vários arquivos pelo Explorer inicia um processo por arquivo; cada um entrega o caminho à janela já aberta (`session::forward`).
 
 ## Desempenho
 
