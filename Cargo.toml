@@ -37,6 +37,7 @@ panic = "abort"
 strip = true
 
 [dependencies]
+pulldown-cmark = { version = "0.13.6", default-features = false }
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
 
 [build-dependencies]

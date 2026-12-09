@@ -4,6 +4,8 @@ mod drop;
 mod editor;
 mod find;
 mod goto;
+mod highlight;
+mod preview;
 mod print;
 mod session;
 mod tabs;
@@ -35,7 +37,7 @@ const APP_NAME: &str = "Better Notepad";
 /// Enviada pela própria janela depois que o texto muda.
 const WM_TEXT_CHANGED: u32 = WM_APP + 1; // WM_APP é session::WM_OPEN_PATH
 const STATUS_TIMER: usize = 1;
-const DISK_TIMER: usize = 3; // 2 é session::AUTOSAVE_TIMER; 4, tabs::ANIMATION_TIMER
+const DISK_TIMER: usize = 3; // 2 é session::AUTOSAVE_TIMER; 4, tabs::ANIMATION_TIMER; 5, preview::RENDER_TIMER
 
 const NEW: u16 = 100;
 const NEW_WINDOW: u16 = 101;
@@ -85,6 +87,7 @@ const EOL: u16 = 320; // + índice em Eol::ALL
 const ZOOM_IN: u16 = 400;
 const ZOOM_OUT: u16 = 401;
 const ZOOM_RESET: u16 = 402;
+const PREVIEW: u16 = 403;
 const THEME: u16 = 410; // + índice em Theme::ALL
 
 #[derive(Clone, Copy)]
@@ -98,6 +101,11 @@ impl Ui {
     /// Editor da aba ativa.
     fn edit(self) -> HWND {
         tabs::active_edit()
+    }
+
+    /// O que a aba ativa mostra: o editor ou a visão formatada.
+    unsafe fn view(self) -> HWND {
+        if preview::is_shown() { preview::window() } else { self.edit() }
     }
 }
 
@@ -176,7 +184,7 @@ pub fn run() {
         let maximized = saved_rect.is_some_and(|(_, maximized)| maximized);
         ShowWindow(main, if maximized { SW_SHOWMAXIMIZED } else { SW_SHOWDEFAULT });
         UpdateWindow(main);
-        SetFocus(ui.edit());
+        SetFocus(ui.view());
         SetTimer(main, DISK_TIMER, 2000, None);
         if let Err(e) = database {
             let text = format!("Não foi possível abrir o banco de dados. Nesta janela, abas e rascunhos não serão lembrados.\n\n{e}");
@@ -222,6 +230,7 @@ pub fn run() {
             key(FCONTROL, VK_OEM_MINUS, ZOOM_OUT),
             key(FCONTROL, VK_SUBTRACT, ZOOM_OUT),
             key(FCONTROL, b'0' as u16, ZOOM_RESET),
+            key(FCONTROL | FSHIFT, b'V' as u16, PREVIEW),
             key(FCONTROL, VK_NUMPAD0, ZOOM_RESET),
         ];
         let table = CreateAcceleratorTableW(accels.as_ptr(), accels.len() as i32);
@@ -264,7 +273,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_SETTINGCHANGE if theme::is_theme_change(lparam) => theme::apply(ui),
         WM_SYSCOLORCHANGE => theme::apply(ui),
         WM_SETFOCUS => {
-            SetFocus(ui.edit());
+            SetFocus(ui.view());
         }
         WM_DPICHANGED => {
             let r = &*(lparam as *const RECT);
@@ -284,6 +293,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 SCN_UPDATEUI => {
                     SetTimer(hwnd, STATUS_TIMER, 30, None);
                 }
+                SCN_STYLENEEDED => {
+                    let notice = &*(lparam as *const Notification);
+                    highlight::style_needed(notice.header.hwndFrom, notice.position);
+                }
+                preview::EN_LINK => {
+                    if let Some(url) = preview::clicked_link(notice.hwndFrom, lparam) {
+                        open_link(ui, &url);
+                    }
+                }
                 _ => {}
             }
         }
@@ -299,6 +317,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             session::persist(ui);
         }
         WM_TIMER if wparam == tabs::ANIMATION_TIMER => tabs::animate(ui),
+        WM_TIMER if wparam == preview::RENDER_TIMER => preview::render(ui),
         WM_TIMER if wparam == DISK_TIMER => tabs::check_disk(ui, true),
         // Voltando de outro programa, que pode ter mexido no arquivo.
         WM_ACTIVATEAPP if wparam != 0 => tabs::check_disk(ui, false),
@@ -313,12 +332,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             tabs::open_path(ui, &path);
         }
         WM_INITMENUPOPUP => update_menu(ui, wparam as HMENU),
-        WM_CONTEXTMENU if wparam as HWND == ui.edit() => {
+        WM_CONTEXTMENU if wparam as HWND == ui.view() => {
             let (mut x, mut y) = (lparam as i16 as i32, (lparam >> 16) as i16 as i32);
             if lparam == -1 {
                 let mut caret: POINT = zeroed();
                 GetCaretPos(&mut caret);
-                ClientToScreen(ui.edit(), &mut caret);
+                ClientToScreen(ui.view(), &mut caret);
                 (x, y) = (caret.x, caret.y);
             }
             TrackPopupMenu(ui.edit_menu, TPM_RIGHTBUTTON, x, y, 0, hwnd, null());
@@ -355,7 +374,22 @@ unsafe fn close_window(ui: Ui) {
 }
 
 unsafe fn command(ui: Ui, id: u16) {
+    let previewing = preview::is_shown();
     match id {
+        // A visão formatada é só leitura: nada mexe no texto escondido atrás dela.
+        UNDO | REDO | CUT | PASTE | DELETE | DATE_TIME if previewing => {}
+        // Buscar e ir para linha são do código.
+        FIND | FIND_NEXT | FIND_PREVIOUS | REPLACE | GO_TO if previewing => {
+            tabs::toggle_preview(ui);
+            command(ui, id);
+        }
+        COPY if previewing => {
+            send(preview::window(), WM_COPY, 0, 0);
+        }
+        SELECT_ALL if previewing => {
+            send(preview::window(), EM_SETSEL, 0, -1);
+        }
+        PREVIEW => tabs::toggle_preview(ui),
         NEW => tabs::open_blank(ui),
         CLOSE_TAB => tabs::close_active(ui),
         REOPEN_TAB => tabs::reopen_closed(ui),
@@ -564,10 +598,17 @@ unsafe fn file_dialog(ui: Ui, saving: bool) -> Option<PathBuf> {
             }
         }
     }
+    let filter = if saving {
+        w!("Documentos de texto (*.txt)\0*.txt\0Markdown (*.md)\0*.md\0Todos os arquivos (*.*)\0*.*\0")
+    } else {
+        w!("Texto e Markdown (*.txt; *.md)\0*.txt;*.md;*.markdown\0Documentos de texto (*.txt)\0*.txt\0Markdown (*.md)\0*.md;*.markdown\0Todos os arquivos (*.*)\0*.*\0")
+    };
+    let markdown = tabs::with(|tab| tab.is_markdown());
     let mut dialog = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: ui.main,
-        lpstrFilter: w!("Documentos de texto (*.txt)\0*.txt\0Todos os arquivos (*.*)\0*.*\0"),
+        lpstrFilter: filter,
+        nFilterIndex: if saving && markdown { 2 } else { 1 },
         lpstrFile: buffer.as_mut_ptr(),
         nMaxFile: buffer.len() as u32,
         lpstrDefExt: w!("txt"),
@@ -588,6 +629,33 @@ unsafe fn file_dialog(ui: Ui, saving: bool) -> Option<PathBuf> {
     Some(OsString::from_wide(&buffer[..len]).into())
 }
 
+/// Link clicado na visão formatada. Endereços da web abrem no navegador; caminhos de arquivo,
+/// relativos à pasta do Markdown, abrem numa aba. Nada é executado.
+unsafe fn open_link(ui: Ui, url: &str) {
+    let lower = url.to_ascii_lowercase();
+    let web = if lower.starts_with("www.") { format!("https://{url}") } else { url.to_owned() };
+    if ["http://", "https://", "mailto:"].iter().any(|scheme| web.to_ascii_lowercase().starts_with(scheme)) {
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        ShellExecuteW(ui.main, w!("open"), wide(&web).as_ptr(), null(), null(), SW_SHOWNORMAL);
+        return;
+    }
+    // Âncora dentro do próprio arquivo: não há para onde ir.
+    let Some(path) = url.split('#').next().filter(|path| !path.is_empty()) else {
+        return;
+    };
+    let path = crate::markdown::decode_url(path.strip_prefix("file:///").unwrap_or(path));
+    let base = tabs::with(|tab| tab.path.as_ref().and_then(|p| p.parent()).map(PathBuf::from));
+    let full = match base {
+        Some(base) => base.join(&path),
+        None => PathBuf::from(&path),
+    };
+    if full.is_file() {
+        tabs::open_path(ui, &full);
+    } else {
+        message(ui.main, &format!("O link aponta para {}, que não foi encontrado.", full.display()), MB_ICONINFORMATION);
+    }
+}
+
 // ---------- Janela ----------
 
 fn scale(ui: Ui, px: i32) -> i32 {
@@ -606,6 +674,7 @@ unsafe fn layout(ui: Ui) {
     find::place(ui, tabs::strip_height(ui), status.right);
     let top = tabs::strip_height(ui) + find::height(ui);
     MoveWindow(ui.edit(), 0, top, status.right, (status.top - top).max(0), 1);
+    preview::place(ui, RECT { left: 0, top, right: status.right, bottom: status.top.max(top) });
     editor::set_margin(ui.edit(), scale(ui, 6));
     InvalidateRect(ui.main, null(), 0);
 }
@@ -616,12 +685,13 @@ unsafe fn set_zoom(ui: Ui, percent: i32) {
     for edit in tabs::edits() {
         theme::style_text(edit);
     }
+    preview::restyle(ui);
     update_status(ui);
 }
 
 /// Ctrl + roda do mouse. Touchpads mandam frações de um passo (120), daí o acumulador.
 unsafe fn wheel_zoom(ui: Ui, msg: &MSG) -> bool {
-    if msg.message != WM_MOUSEWHEEL || msg.hwnd != ui.edit() || msg.wParam & 8 == 0 {
+    if msg.message != WM_MOUSEWHEEL || msg.hwnd != ui.view() || msg.wParam & 8 == 0 {
         return false;
     }
     let total = WHEEL.get() + (msg.wParam >> 16) as i16 as i32;
@@ -812,6 +882,7 @@ unsafe fn create_menu() -> (HMENU, HMENU, HMENU) {
     item(zoom, ZOOM_IN, "&Ampliar\tCtrl++");
     item(zoom, ZOOM_OUT, "&Reduzir\tCtrl+-");
     item(zoom, ZOOM_RESET, "Restaurar &padrão\tCtrl+0");
+    item(view, PREVIEW, "Visão &formatada (Markdown)\tCtrl+Shift+V");
     let themes = popup(view, "&Tema");
     for (id, theme) in (THEME..).zip(Theme::ALL) {
         item(themes, id, theme.label());
@@ -844,10 +915,16 @@ unsafe fn update_menu(ui: Ui, menu: HMENU) {
     let check = |id: u16, on: bool| {
         CheckMenuItem(menu, id as u32, MF_BYCOMMAND | if on { MF_CHECKED } else { MF_UNCHECKED });
     };
-    enable(DELETE, !editor::selection(ui.edit()).is_empty());
-    enable(UNDO, send(ui.edit(), SCI_CANUNDO, 0, 0) != 0);
-    enable(REDO, send(ui.edit(), SCI_CANREDO, 0, 0) != 0);
-    enable(PASTE, send(ui.edit(), SCI_CANPASTE, 0, 0) != 0);
+    let writable = !preview::is_shown();
+    enable(DELETE, writable && !editor::selection(ui.edit()).is_empty());
+    enable(UNDO, writable && send(ui.edit(), SCI_CANUNDO, 0, 0) != 0);
+    enable(REDO, writable && send(ui.edit(), SCI_CANREDO, 0, 0) != 0);
+    enable(PASTE, writable && send(ui.edit(), SCI_CANPASTE, 0, 0) != 0);
+    for id in [CUT, DATE_TIME].into_iter().chain(NEXT_MATCH..=LINE_ABOVE) {
+        enable(id, writable);
+    }
+    enable(PREVIEW, tabs::with(|tab| tab.is_markdown()));
+    check(PREVIEW, tabs::previewing());
     enable(REOPEN_TAB, tabs::can_reopen());
     enable(RELOAD, tabs::with(|tab| tab.path.is_some()));
     check(WRAP, WRAPPED.get());

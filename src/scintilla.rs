@@ -84,6 +84,18 @@ pub const SCI_SETSEARCHFLAGS: u32 = 2198;
 pub const SCI_SETTARGETRANGE: u32 = 2686;
 pub const SCI_TARGETWHOLEDOCUMENT: u32 = 2690;
 
+// Estilos, para pintar o texto nós mesmos
+pub const SCI_CLEARDOCUMENTSTYLE: u32 = 2005;
+pub const SCI_GETENDSTYLED: u32 = 2028;
+pub const SCI_STARTSTYLING: u32 = 2032;
+pub const SCI_SETSTYLINGEX: u32 = 2073;
+pub const SCI_SETLINESTATE: u32 = 2092;
+pub const SCI_GETLINESTATE: u32 = 2093;
+pub const SCI_STYLESETBOLD: u32 = 2053;
+pub const SCI_STYLESETEOLFILLED: u32 = 2057;
+pub const SCI_STYLESETUNDERLINE: u32 = 2059;
+pub const SCI_DOCLINEFROMVISIBLE: u32 = 2221;
+
 // Aparência
 pub const SCI_STYLECLEARALL: u32 = 2050;
 pub const SCI_STYLESETFORE: u32 = 2051;
@@ -130,6 +142,14 @@ pub const SC_ELEMENT_CARET_ADDITIONAL: usize = 41;
 // Avisos, recebidos por WM_NOTIFY
 pub const SCN_UPDATEUI: u32 = 2007;
 pub const SCN_MODIFIED: u32 = 2008;
+pub const SCN_STYLENEEDED: u32 = 2000;
+
+/// Começo de SCNotification: o resto não usamos.
+#[repr(C)]
+pub struct Notification {
+    pub header: NMHDR,
+    pub position: isize,
+}
 
 /// Sci_RangeToFormatFull.
 #[repr(C)]

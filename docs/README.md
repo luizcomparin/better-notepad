@@ -18,16 +18,16 @@ Ponto de partida para agentes que vão mexer no Better Notepad.
 
 Substituto do Bloco de Notas do Windows, o mais leve possível. A leveza é a prioridade: ela decide empates entre soluções.
 
-- **Stack:** Rust, Win32 nativo (`windows-sys`), editor [Scintilla](https://scintilla.org) compilado junto, SQLite embutido (`rusqlite`).
+- **Stack:** Rust, Win32 nativo (`windows-sys`), editor [Scintilla](https://scintilla.org) compilado junto, SQLite embutido (`rusqlite`). Markdown lido com `pulldown-cmark` e mostrado formatado num RichEdit do próprio Windows.
 - **Plataforma:** Windows 11 x64. Linux e Mac são desejáveis no futuro.
 - **Idioma:** interface, comentários, commits e documentação em português; identificadores em inglês.
-- **Estado (dezembro de 2026):** v1 completa (paridade com o Bloco de Notas clássico, abas e sessão). Etapa 4, das modificações pedidas pelo usuário, em andamento: conforto nas abas, arquivos e barra de busca e atalhos de edição do VS Code prontos; instalação pendente (ver [backlog.md](backlog.md)).
+- **Estado (dezembro de 2026):** v1 completa (paridade com o Bloco de Notas clássico, abas e sessão). Etapa 4, das modificações pedidas pelo usuário, em andamento: conforto nas abas, arquivos e barra de busca, atalhos de edição do VS Code e Markdown (cores e visão formatada) prontos; instalação pendente (ver [backlog.md](backlog.md)).
 
 | | Meta | Última medição |
 |---|---|---|
 | Abertura | menos de 50 ms | cerca de 100 ms; 280 ms na primeira vez |
 | RAM | menos de 20 MB | 19 MB, sendo uns 3 MB privados |
-| `.exe` | até 3 MB | 2,2 MB |
+| `.exe` | até 3 MB | 2,5 MB |
 
 O usuário achou a abertura rápida. A meta de 50 ms não foi atingida, e quase todo o tempo é do próprio Windows (ver [notas.md](notas.md#desempenho)).
 
@@ -37,11 +37,14 @@ O usuário achou a abertura rápida. A meta de 50 ms não foi atingida, e quase 
 |---|---|
 | `src/document.rs` | Codificações, fim de linha, leitura e gravação de arquivos. Portátil |
 | `src/store.rs` | Banco SQLite. Portátil |
+| `src/markdown.rs` | Markdown: cores linha a linha para o editor e conversão para RTF. Portátil |
 | `src/scintilla.rs` | Trecho de `Scintilla.h` declarado à mão |
 | `src/win.rs` | Janela, mensagens, comandos, menus, salvar, barra de status |
 | `src/win/editor.rs` | Operações sobre um editor: texto, desfazer, linhas, vários cursores, busca, estilo |
 | `src/win/tabs.rs` | Lista de abas, abrir/trocar/fechar/reabrir, mudanças no disco, barra de abas |
 | `src/win/session.rs` | Ligação com o banco, configurações, arquivos recentes, conversa entre janelas |
+| `src/win/highlight.rs` | Cores do Markdown no editor (pinta o que o Scintilla pede) |
+| `src/win/preview.rs` | Visão formatada do Markdown (RichEdit só de leitura) e cliques em links |
 | `src/win/find.rs` | Barra de localizar e substituir |
 | `src/win/goto.rs` | Diálogo de ir para linha |
 | `src/win/drop.rs` | Arrastar arquivos para a janela |
@@ -60,7 +63,9 @@ O usuário achou a abertura rápida. A meta de 50 ms não foi atingida, e quase 
 | Guardar algo novo por aba | `Tab` e `snapshot` em `tabs.rs`; `SavedTab` e a tabela `tabs` em `store.rs` (o banco do usuário já existe: ver [notas.md](notas.md#banco)) |
 | Criar um comando de edição | `editor.rs`, como um só passo de desfazer (`one_step`); depois, como qualquer comando de menu. Os IDs de `NEXT_MATCH` a `LINE_ABOVE` só agem com o foco no editor |
 | Mudar a busca | `find.rs` para a barra e suas teclas; `Query` em `editor.rs` para a busca em si |
-| Mudar cores | `theme.rs`: `DARK_COLORS` e `colors` |
+| Mudar cores | `theme.rs`: `DARK_COLORS` e `colors`; do Markdown, `markdown_palette` (visão formatada) e `highlight::define_styles` (editor) |
+| Mudar a aparência do Markdown formatado | `Writer` em `markdown.rs`, que gera o RTF; `preview.rs` para posição, zoom e links |
+| Mudar o que é colorido no Markdown | `markdown::style_line`, com testes; os estilos são `Kind` |
 | Suportar outra codificação | `document.rs`: `Encoding`, sempre no fim de `ALL` (o banco guarda o índice) |
 
 ## Comandos

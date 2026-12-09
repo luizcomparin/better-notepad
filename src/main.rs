@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod document;
+mod markdown;
 mod store;
 #[cfg(windows)]
 mod scintilla;

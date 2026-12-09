@@ -14,7 +14,10 @@
 | Diálogos padrão do Windows (comdlg32) para abrir, salvar, fonte e impressão | Pouco código e já traduzidos. Ficam claros no tema escuro |
 | Barra de busca própria, no lugar do diálogo da comdlg32 | Pedido do usuário: fica dentro da janela, segue o tema e busca enquanto se digita. Usa controles nativos (botões owner-draw), para o teclado funcionar |
 | Verificar o disco por timer, e não com notificações do sistema | Mais simples, e só consulta um arquivo por vez |
-| Sem Copilot, Markdown ou tabelas | O alvo é o Bloco de Notas clássico, com abas e sessão |
+| Sem Copilot | O alvo é o Bloco de Notas clássico, com abas e sessão |
+| Visão formatada do Markdown num RichEdit, e não num navegador embutido (WebView2) | O RichEdit já vem no Windows: +2,5 MB de RAM e abre na hora, contra 80 a 120 MB e meio segundo. O preço: imagens viram link e o layout é mais simples. Escolha do usuário |
+| `pulldown-cmark` para ler o Markdown | Segue o CommonMark, sem dependências pesadas; acrescentou 0,25 MB ao `.exe` |
+| Cores do Markdown feitas por nós, e não pelo Lexilla | O Lexilla traria todos os lexers do Scintilla por causa de um. O nosso é uma função testável em `markdown.rs` |
 | Gravar no próprio arquivo, sem arquivo temporário | Preserva permissões e links. O espaço é reservado antes, para disco cheio não destruir o conteúdo |
 
 ## Scintilla
@@ -27,6 +30,17 @@
 - **Ctrl+D e "todas as ocorrências"** usam o alvo e as opções de busca globais do editor: defina os dois antes.
 - **Linhas enormes são lentas:** cerca de 2 ms por tecla numa linha de 40 mil caracteres.
 - **Atualizar a versão:** troque `src`, `include` e `win32` (sem `ScintillaDLL.cxx`) pelos do pacote oficial. A licença precisa continuar junto.
+- **`SCN_STYLENEEDED` chega de todos os editores,** não só dos de Markdown, porque nenhum tem lexer. Os outros recebem estilo 0, o que também faz o Scintilla parar de pedir.
+- **Todas as linhas têm a mesma altura,** a do maior estilo. Por isso os títulos do Markdown são só negrito e cor no editor, sem letra maior.
+- **`SCI_SETIDENTIFIER` não serve de marcador:** é o ID da janela, e numa janela sem pai (como nos testes) ele não fica gravado. Use propriedade da janela.
+
+## RichEdit (visão formatada)
+
+- **O RTF vai só em ASCII:** o resto como `\uN?`. Assim `EM_SETTEXTEX` aceita o texto como bytes, sem se preocupar com página de código.
+- **As estruturas de `richedit.h` são empacotadas em 4 bytes,** também em 64 bits. `ENLINK` com o layout normal lê o intervalo errado.
+- **O endereço de um link com nome** é texto oculto (`HYPERLINK "endereço"`) dentro do intervalo que o `EN_LINK` informa. Endereços soltos no texto são achados pelo próprio RichEdit e chegam sem esse trecho.
+- **Borda de parágrafo não aparece.** A barra das citações, a linha horizontal e o fundo dos blocos de código são células de tabela. Célula sem borda definida ganha uma grade clara: `cell_borders` pinta da cor do fundo os lados que não devem aparecer.
+- **Arquivos grandes demoram:** 1 MB de Markdown cheio de tabelas e código leva uns 3 s no RichEdit (a conversão é 50 ms). Um README comum leva cerca de 0,1 s.
 
 ## Win32
 
@@ -43,7 +57,7 @@
 ## Banco
 
 - Fica em `%LOCALAPPDATA%\BetterNotepad\data.db`, em modo WAL. Os rascunhos ficam sem criptografia.
-- **Ainda não há migração de esquema.** As tabelas usam `CREATE TABLE IF NOT EXISTS`, que não altera as já existentes. A primeira mudança de coluna precisa criar o mecanismo (por exemplo, `PRAGMA user_version`) sem perder os rascunhos do usuário.
+- **Colunas novas:** as tabelas usam `CREATE TABLE IF NOT EXISTS`, que não altera as já existentes. `Store::prepare` consulta `pragma_table_info` e acrescenta as que faltam com `ALTER TABLE` (foi assim com `tabs.preview`). Coluna nova precisa de valor padrão, e há um teste com um banco no formato antigo.
 - `encoding`, `eol` e a configuração `theme` guardam o índice em `ALL`. Não reordene essas listas.
 
 ## Build
@@ -70,4 +84,5 @@ Medido em dezembro de 2026, num i7-13620H com Windows 11:
 - **O usuário pode estar com o app aberto.** Encerre só os processos que você iniciou, nunca pelo nome.
 - **Automação:** envie `WM_COMMAND` com o ID do comando. Use `PostMessage` quando ele abrir um diálogo, porque `SendMessage` ficaria preso. Para preencher campos de outro processo use `WM_SETTEXT`; `SetDlgItemText` não funciona. Capture a janela com `PrintWindow` e a opção 2. Ele **força o redesenho**, então não serve para verificar se a tela se atualiza sozinha: nesse caso, deixe a janela por cima e copie a tela (`CopyFromScreen`) só na área dela.
 - **Editor em testes automáticos:** crie um editor invisível com `editor::create(null_mut(), WS_POPUP)`, como em `editor.rs`.
+- **Não mande ponteiros para outro processo.** Mensagens como `EM_FINDTEXTW` e `EM_POSFROMCHAR` enviadas de um script levam um endereço que só existe no script: o app lê memória inválida e fecha (código 0xC000041D). Para clicar num link da visão formatada, use coordenadas da tela, ou teste dentro do processo, como em `preview.rs`.
 - **Impressão:** com `PDF_TESTE` apontando para um arquivo de saída, `cargo test -- --ignored` gera um PDF real.

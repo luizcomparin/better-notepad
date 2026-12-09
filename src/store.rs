@@ -22,11 +22,21 @@ pub struct SavedTab {
     pub content: Option<String>,
     pub caret: i32,
     pub active: bool,
+    /// Arquivo Markdown mostrado formatado.
+    pub preview: bool,
 }
 
-/// Posição do cursor de cada aba, na ordem em que aparecem.
+/// Lugar de cada aba na janela.
+#[derive(Clone, Copy)]
+pub struct Place {
+    pub id: i64,
+    pub caret: i32,
+    pub preview: bool,
+}
+
+/// As abas na ordem em que aparecem.
 pub struct Arrangement {
-    pub tabs: Vec<(i64, i32)>,
+    pub tabs: Vec<Place>,
     pub active: i64,
 }
 
@@ -57,6 +67,12 @@ impl Store {
                  content TEXT
              );",
         )?;
+        // Colunas que vieram depois da primeira versão do banco.
+        let columns: Vec<String> =
+            connection.prepare("SELECT name FROM pragma_table_info('tabs')")?.query_map([], |row| row.get(0))?.collect::<Result<_>>()?;
+        if !columns.iter().any(|c| c == "preview") {
+            connection.execute("ALTER TABLE tabs ADD COLUMN preview INTEGER NOT NULL DEFAULT 0", [])?;
+        }
         Ok(Store { connection })
     }
 
@@ -100,7 +116,7 @@ impl Store {
 
     pub fn tabs(&self, window: i64) -> Result<Vec<SavedTab>> {
         let mut statement = self.connection.prepare(
-            "SELECT id, path, encoding, eol, mixed_eol, modified_at, size, content, caret, active
+            "SELECT id, path, encoding, eol, mixed_eol, modified_at, size, content, caret, active, preview
              FROM tabs WHERE window = ?1 ORDER BY position, id",
         )?;
         let rows = statement.query_map([window], |row| {
@@ -118,6 +134,7 @@ impl Store {
                 content: row.get(7)?,
                 caret: row.get(8)?,
                 active: row.get(9)?,
+                preview: row.get(10)?,
             })
         })?;
         rows.collect()
@@ -145,10 +162,10 @@ impl Store {
             )?;
         }
         transaction.execute("UPDATE tabs SET position = -1 WHERE window = ?1", [window])?;
-        for (position, (id, caret)) in arrangement.tabs.iter().enumerate() {
+        for (position, tab) in arrangement.tabs.iter().enumerate() {
             transaction.execute(
-                "UPDATE tabs SET position = ?1, caret = ?2, active = ?3 WHERE id = ?4 AND window = ?5",
-                params![position as i64, caret, *id == arrangement.active, id, window],
+                "UPDATE tabs SET position = ?1, caret = ?2, active = ?3, preview = ?4 WHERE id = ?5 AND window = ?6",
+                params![position as i64, tab.caret, tab.id == arrangement.active, tab.preview, tab.id, window],
             )?;
         }
         transaction.execute("DELETE FROM tabs WHERE window = ?1 AND position = -1", [window])?;
@@ -177,7 +194,12 @@ mod tests {
             content: content.map(Into::into),
             caret: 0,
             active: false,
+            preview: false,
         }
+    }
+
+    fn places(tabs: &[(i64, i32)]) -> Vec<Place> {
+        tabs.iter().map(|&(id, caret)| Place { id, caret, preview: id == 2 }).collect()
     }
 
     #[test]
@@ -185,21 +207,21 @@ mod tests {
         let mut store = store();
         let window = store.start_window(|_| (), |_| true).unwrap();
         let (a, b) = (tab(1, Some("olá\n😀")), tab(2, None));
-        store.save(window, &[a.clone(), b.clone()], &Arrangement { tabs: vec![(2, 7), (1, 3)], active: 1 }).unwrap();
-        let expected = [SavedTab { caret: 7, ..b.clone() }, SavedTab { caret: 3, active: true, ..a }];
+        store.save(window, &[a.clone(), b.clone()], &Arrangement { tabs: places(&[(2, 7), (1, 3)]), active: 1 }).unwrap();
+        let expected = [SavedTab { caret: 7, preview: true, ..b.clone() }, SavedTab { caret: 3, active: true, ..a }];
         assert_eq!(store.tabs(window).unwrap(), expected);
 
-        store.save(window, &[], &Arrangement { tabs: vec![(2, 0)], active: 2 }).unwrap();
-        assert_eq!(store.tabs(window).unwrap(), [SavedTab { active: true, ..b }]);
+        store.save(window, &[], &Arrangement { tabs: places(&[(2, 0)]), active: 2 }).unwrap();
+        assert_eq!(store.tabs(window).unwrap(), [SavedTab { active: true, preview: true, ..b }]);
     }
 
     #[test]
     fn only_dead_windows_are_inherited() {
         let mut store = store();
         let dead = store.start_window(|_| (), |_| true).unwrap();
-        store.save(dead, &[tab(1, Some("rascunho"))], &Arrangement { tabs: vec![(1, 0)], active: 1 }).unwrap();
+        store.save(dead, &[tab(1, Some("rascunho"))], &Arrangement { tabs: places(&[(1, 0)]), active: 1 }).unwrap();
         let live = store.start_window(|_| (), |_| true).unwrap();
-        store.save(live, &[tab(2, None)], &Arrangement { tabs: vec![(2, 0)], active: 2 }).unwrap();
+        store.save(live, &[tab(2, None)], &Arrangement { tabs: places(&[(2, 0)]), active: 2 }).unwrap();
         assert!(store.others_alive(dead, |_| true).unwrap());
 
         let heir = store.start_window(|_| (), |id| id == live).unwrap();
@@ -209,6 +231,23 @@ mod tests {
 
         store.forget_window(live).unwrap();
         assert!(!store.others_alive(heir, |_| true).unwrap());
+    }
+
+    #[test]
+    fn old_databases_gain_the_new_columns() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE tabs (id INTEGER PRIMARY KEY, window INTEGER NOT NULL, position INTEGER NOT NULL DEFAULT 0,
+                 active INTEGER NOT NULL DEFAULT 0, caret INTEGER NOT NULL DEFAULT 0, path TEXT, encoding INTEGER NOT NULL,
+                 eol INTEGER NOT NULL, mixed_eol INTEGER NOT NULL, modified_at INTEGER, size INTEGER, content TEXT);
+                 INSERT INTO tabs (id, window, encoding, eol, mixed_eol, content) VALUES (1, 1, 0, 0, 0, 'velho');",
+            )
+            .unwrap();
+        let store = Store::prepare(connection).unwrap();
+        assert!(!store.tabs(1).unwrap()[0].preview);
+        // Abrir de novo não tenta criar a coluna outra vez.
+        Store::prepare(store.connection).unwrap();
     }
 
     #[test]

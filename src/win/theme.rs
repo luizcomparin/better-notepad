@@ -2,7 +2,8 @@
 //! apps Win32; usamos as mesmas mensagens e funções internas que o Notepad++ usa.
 
 use super::editor::{self, EditorColors};
-use super::{tabs, Ui, FONT, ZOOM};
+use super::{highlight, preview, tabs, Ui, FONT, ZOOM};
+use crate::markdown::Palette;
 use std::cell::Cell;
 use std::ffi::c_void;
 use std::mem::{size_of, transmute, zeroed};
@@ -129,6 +130,7 @@ pub unsafe fn apply(ui: Ui) {
     for edit in tabs::edits() {
         style_editor(edit);
     }
+    preview::restyle(ui);
     RedrawWindow(ui.main, null_mut(), null_mut(), RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
 }
 
@@ -137,15 +139,36 @@ unsafe fn uxtheme(ordinal: usize) -> FARPROC {
     GetProcAddress(GetModuleHandleW(w!("uxtheme.dll")), ordinal as *const u8)
 }
 
-/// Aplica o tema atual a um editor: barras de rolagem, fonte e cores.
-pub unsafe fn style_editor(edit: HWND) {
+/// Barras de rolagem claras ou escuras.
+unsafe fn style_scrollbars(hwnd: HWND) {
     let dark = DARK.get();
     if let Some(allow_dark_mode_for_window) = uxtheme(133) {
         let f: unsafe extern "system" fn(HWND, u8) -> u8 = transmute(allow_dark_mode_for_window);
-        f(edit, dark as u8);
+        f(hwnd, dark as u8);
     }
-    SetWindowTheme(edit, if dark { w!("DarkMode_Explorer") } else { w!("Explorer") }, null_mut());
+    SetWindowTheme(hwnd, if dark { w!("DarkMode_Explorer") } else { w!("Explorer") }, null_mut());
+}
+
+/// Aplica o tema atual a um editor: barras de rolagem, fonte e cores.
+pub unsafe fn style_editor(edit: HWND) {
+    style_scrollbars(edit);
     style_text(edit);
+}
+
+/// Fundo e barras da visão formatada; as cores do texto vão no RTF (`markdown_palette`).
+pub unsafe fn style_preview(hwnd: HWND) {
+    const EM_SETBKGNDCOLOR: u32 = WM_USER + 67;
+    style_scrollbars(hwnd);
+    SendMessageW(hwnd, EM_SETBKGNDCOLOR, 0, colors().background as LPARAM);
+}
+
+pub unsafe fn markdown_palette() -> Palette {
+    let text = colors().text;
+    if DARK.get() {
+        Palette { text, dim: 0xA19891, link: 0xF89344, code_back: 0x2D2D2D, border: 0x4A4A4A, background: colors().background }
+    } else {
+        Palette { text, dim: 0x6E6359, link: 0xDA6909, code_back: 0xFAF8F6, border: 0xDED7D0, background: colors().background }
+    }
 }
 
 /// Só a parte do texto: fonte, zoom e cores.
@@ -154,6 +177,8 @@ pub unsafe fn style_text(edit: HWND) {
     let (selection, selection_text) =
         if DARK.get() { (0x784F26, text) } else { (GetSysColor(COLOR_HIGHLIGHT), GetSysColor(COLOR_HIGHLIGHTTEXT)) };
     editor::set_style(edit, &FONT.get(), ZOOM.get(), &EditorColors { background, text, selection, selection_text });
+    let code_back = if DARK.get() { 0x2A2A2A } else { 0xF5F5F5 };
+    highlight::define_styles(edit, DARK.get(), background, code_back);
 }
 
 // ---------- Barra de menus escura ----------

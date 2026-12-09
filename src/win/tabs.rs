@@ -2,17 +2,22 @@
 
 use super::drop;
 use super::editor::{self, Range};
+use super::highlight;
+use super::preview;
 use super::session;
 use super::theme;
 use super::{confirm_discard, layout, message, scale, send, update_title, wide, Ui, WRAPPED};
 use crate::document::{self, Format, Stamp};
-use crate::store::{Arrangement, SavedTab};
+use crate::markdown;
+use crate::scintilla::{SCI_DOCLINEFROMVISIBLE, SCI_GETFIRSTVISIBLELINE, SCI_GETLINECOUNT};
+use crate::store::{Arrangement, Place, SavedTab};
 use std::cell::{Cell, RefCell};
 use std::io;
 use std::mem::zeroed;
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 use std::time::Instant;
+use windows_sys::core::w;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
@@ -35,6 +40,8 @@ pub struct Tab {
     pub disk: Disk,
     /// Quanto texto as recargas já deixaram no histórico de desfazer, em bytes.
     reloaded: usize,
+    /// Mostra o Markdown formatado em vez do código.
+    pub preview: bool,
 }
 
 /// Situação do arquivo no disco em relação ao que a aba leu ou gravou.
@@ -86,6 +93,7 @@ impl Tab {
             title: String::new(),
             disk: Disk::Same,
             reloaded: 0,
+            preview: false,
         }
     }
 
@@ -98,9 +106,14 @@ impl Tab {
             stamp: saved.stamp,
             dirty: false,
             title: saved.content.as_deref().map_or_else(String::new, title_of),
+            preview: saved.preview,
             pending: Some(saved),
             ..Tab::new()
         }
+    }
+
+    pub fn is_markdown(&self) -> bool {
+        self.path.as_deref().is_some_and(markdown::is_markdown)
     }
 
     pub fn name(&self) -> String {
@@ -153,14 +166,22 @@ fn index_of(id: i64) -> Option<usize> {
     TABS.with_borrow(|tabs| tabs.iter().position(|t| t.id == id))
 }
 
-/// Para cada aba: nome e se tem alterações não salvas.
-unsafe fn labels() -> Vec<(String, bool)> {
+struct Label {
+    name: String,
+    /// Tem alterações não salvas.
+    modified: bool,
+    /// Só nas abas de Markdown: se estão mostrando o texto formatado.
+    preview: Option<bool>,
+}
+
+unsafe fn labels() -> Vec<Label> {
     let tabs: Vec<_> = TABS.with_borrow(|tabs| {
         let drafted = |t: &Tab| t.pending.as_ref().is_some_and(|p| p.content.is_some());
-        tabs.iter().map(|t| (t.name(), t.edit, drafted(t))).collect()
+        tabs.iter().map(|t| (t.name(), t.edit, drafted(t), t.is_markdown().then_some(t.preview))).collect()
     });
     let modified = |edit: HWND| !edit.is_null() && unsafe { editor::is_modified(edit) };
-    tabs.into_iter().map(|(name, edit, drafted)| (name, drafted || modified(edit))).collect()
+    let label = |(name, edit, drafted, preview)| Label { name, modified: drafted || modified(edit), preview };
+    tabs.into_iter().map(label).collect()
 }
 
 /// O texto de um editor mudou. Chamada no meio da alteração, então só anota.
@@ -175,8 +196,60 @@ pub unsafe fn touch(ui: Ui) {
         tab.dirty = true;
         tab.title = title;
     });
+    sync_markdown(ui);
+    if preview::is_shown() {
+        // Texto trocado sem digitação: recarga do disco ou desfazer pelo menu.
+        preview::render(ui);
+    }
     update_title(ui);
     session::schedule(ui, editor::length(EDIT.get()));
+}
+
+// ---------- Markdown ----------
+
+/// Cores do editor conforme a extensão. Uma aba que deixou de ser Markdown volta para o código.
+unsafe fn sync_markdown(ui: Ui) {
+    let markdown = with(|tab| tab.is_markdown());
+    highlight::set_markdown(EDIT.get(), markdown);
+    if !markdown && with(|tab| std::mem::take(&mut tab.preview)) {
+        show_view(ui);
+    }
+}
+
+/// Onde o editor está, de 0 a 1, para a visão formatada abrir mais ou menos no mesmo trecho.
+unsafe fn scroll_fraction(edit: HWND) -> f32 {
+    let line = send(edit, SCI_DOCLINEFROMVISIBLE, send(edit, SCI_GETFIRSTVISIBLELINE, 0, 0) as usize, 0);
+    line as f32 / send(edit, SCI_GETLINECOUNT, 0, 0).max(1) as f32
+}
+
+/// Mostra o editor ou a visão formatada da aba ativa, e põe o foco nele.
+unsafe fn show_view(ui: Ui) {
+    let edit = EDIT.get();
+    if with(|tab| tab.preview) {
+        preview::show(ui, scroll_fraction(edit));
+        ShowWindow(edit, SW_HIDE);
+        SetFocus(preview::window());
+    } else {
+        preview::hide();
+        layout(ui);
+        ShowWindow(edit, SW_SHOW);
+        SetFocus(edit);
+    }
+}
+
+/// Alterna entre código e texto formatado. Só vale para arquivos Markdown.
+pub unsafe fn toggle_preview(ui: Ui) {
+    if !with(|tab| tab.is_markdown()) {
+        return;
+    }
+    with(|tab| tab.preview = !tab.preview);
+    show_view(ui);
+    update_title(ui);
+    session::schedule(ui, 0);
+}
+
+pub fn previewing() -> bool {
+    TABS.with_borrow(|tabs| tabs.get(ACTIVE.get()).is_some_and(|tab| tab.preview))
 }
 
 // ---------- Abrir, trocar e fechar ----------
@@ -211,14 +284,14 @@ pub unsafe fn activate(ui: Ui, index: usize) {
         }
     }
     reveal_active(ui);
-    layout(ui);
-    ShowWindow(edit, SW_SHOW);
     for other in edits() {
         if other != edit {
             ShowWindow(other, SW_HIDE);
         }
     }
-    SetFocus(edit);
+    highlight::set_markdown(edit, with(|tab| tab.is_markdown()));
+    with(|tab| tab.preview &= tab.is_markdown());
+    show_view(ui);
     update_title(ui);
     check_disk(ui, false);
 }
@@ -411,7 +484,7 @@ unsafe fn remove(ui: Ui, index: usize) {
 /// Fecha a aba, oferecendo salvar. Fechar a última fecha a janela.
 pub unsafe fn close(ui: Ui, index: usize) {
     let labels = labels();
-    if labels[index].1 {
+    if labels[index].modified {
         activate(ui, index);
         if !confirm_discard(ui) {
             return;
@@ -483,8 +556,8 @@ pub unsafe fn cycle(ui: Ui, forward: bool) {
 
 /// Pergunta sobre cada aba não salva. `false` se o usuário cancelar.
 pub unsafe fn confirm_all(ui: Ui) -> bool {
-    for (index, (_, modified)) in labels().into_iter().enumerate() {
-        if modified {
+    for (index, label) in labels().into_iter().enumerate() {
+        if label.modified {
             activate(ui, index);
             if !confirm_discard(ui) {
                 return false;
@@ -515,6 +588,7 @@ fn saved_tab(tab: &Tab) -> SavedTab {
         content: None,
         caret: tab.pending.as_ref().map_or(0, |p| p.caret),
         active: false,
+        preview: tab.preview,
     }
 }
 
@@ -529,7 +603,7 @@ pub unsafe fn snapshot() -> (Vec<SavedTab>, Arrangement) {
         if !edit.is_null() {
             tab.caret = editor::selection(edit).start as i32;
         }
-        arrangement.tabs.push((tab.id, tab.caret));
+        arrangement.tabs.push(Place { id: tab.id, caret: tab.caret, preview: tab.preview });
         if dirty && !edit.is_null() {
             if editor::is_modified(edit) {
                 tab.content = Some(editor::get_text(edit));
@@ -558,6 +632,8 @@ enum Drag {
     Thumb(i32),
     /// "×" da aba com este id.
     Close(i64),
+    /// Botão de código/formatado da aba com este id.
+    Toggle(i64),
     NewTab,
 }
 
@@ -717,10 +793,15 @@ pub unsafe fn paint(ui: Ui, dc: HDC) {
         let flags = align | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
         DrawTextW(memory, wide(label).as_ptr(), -1, &mut rect, flags);
     };
+    // Ícones de olho (ver formatado) e de código, da fonte de símbolos do Windows.
+    let icons = CreateFontW(
+        -scale(ui, 13), 0, 0, 0, FW_NORMAL as i32, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0, CLEARTYPE_QUALITY as u32, 0,
+        w!("Segoe MDL2 Assets"),
+    );
     // Abas cortadas pela borda não podem invadir o "+".
     let saved = SaveDC(memory);
     IntersectClipRect(memory, 0, 0, strip.view, strip.tabs_height);
-    for (index, (name, modified)) in labels().into_iter().enumerate() {
+    for (index, Label { name, modified, preview }) in labels().into_iter().enumerate() {
         let left = index as i32 * strip.width - offset;
         let rect = RECT { left, right: left + strip.width, ..bounds };
         if rect.right <= 0 || left >= strip.view {
@@ -734,10 +815,19 @@ pub unsafe fn paint(ui: Ui, dc: HDC) {
         let color = if active { colors.text } else { colors.bar_text };
         let name = if modified { format!("*{name}") } else { name };
         let close = rect.right - strip.button * 3 / 4;
-        text(&name, RECT { left: left + scale(ui, 10), right: close, ..rect }, color, DT_LEFT);
+        let mut name_end = close;
+        if let Some(preview) = preview {
+            name_end = close - strip.button * 3 / 4;
+            let old = SelectObject(memory, icons);
+            let icon = if preview { "\u{E943}" } else { "\u{E890}" };
+            text(icon, RECT { left: name_end, right: close, ..rect }, color, DT_CENTER);
+            SelectObject(memory, old);
+        }
+        text(&name, RECT { left: left + scale(ui, 10), right: name_end, ..rect }, color, DT_LEFT);
         text("×", RECT { left: close, ..rect }, color, DT_CENTER);
     }
     RestoreDC(memory, saved);
+    DeleteObject(icons);
     let left = strip.total.min(strip.view);
     text("+", RECT { left, right: left + strip.button, ..bounds }, colors.bar_text, DT_CENTER);
     if strip.lane_height > 0 {
@@ -802,6 +892,7 @@ pub fn cancel_drag() {
 }
 
 /// Clique troca, arrastar reordena, "×" ou botão do meio fecha, "+" abre, faixa de baixo rola.
+/// Nas abas de Markdown, o ícone ao lado do "×" alterna entre código e formatado.
 pub unsafe fn mouse(ui: Ui, msg: u32, wparam: WPARAM, lparam: LPARAM) {
     let (x, y) = (lparam as i16 as i32, (lparam >> 16) as i16 as i32);
     let strip = strip(ui);
@@ -810,13 +901,17 @@ pub unsafe fn mouse(ui: Ui, msg: u32, wparam: WPARAM, lparam: LPARAM) {
     let index = (on_tabs && x >= 0 && x < strip.view.min(strip.total)).then(|| (content / strip.width) as usize);
     let index = index.filter(|&index| index < TABS.with_borrow(Vec::len));
     let id = index.map(|index| TABS.with_borrow(|tabs| tabs[index].id));
-    let on_close = index.is_some_and(|i| content >= (i as i32 + 1) * strip.width - strip.button * 3 / 4);
+    let from_right = index.map_or(i32::MAX, |i| (i as i32 + 1) * strip.width - content);
+    let on_close = from_right <= strip.button * 3 / 4;
+    let markdown = index.is_some_and(|i| TABS.with_borrow(|tabs| tabs[i].is_markdown()));
+    let on_toggle = markdown && !on_close && from_right <= strip.button * 3 / 2;
     let plus = strip.total.min(strip.view);
     let on_plus = on_tabs && (plus..plus + strip.button).contains(&x);
     match msg {
         WM_LBUTTONDOWN => {
             let drag = match (index, id) {
                 (Some(_), Some(id)) if on_close => Drag::Close(id),
+                (Some(_), Some(id)) if on_toggle => Drag::Toggle(id),
                 (Some(index), _) => {
                     let grab = index as i32 * strip.width;
                     activate(ui, index);
@@ -856,6 +951,12 @@ pub unsafe fn mouse(ui: Ui, msg: u32, wparam: WPARAM, lparam: LPARAM) {
             ReleaseCapture();
             match (drag, index) {
                 (Drag::Close(pressed), Some(index)) if on_close && id == Some(pressed) => close(ui, index),
+                (Drag::Toggle(pressed), Some(index)) if on_toggle && id == Some(pressed) => {
+                    if index != ACTIVE.get() {
+                        activate(ui, index);
+                    }
+                    toggle_preview(ui);
+                }
                 (Drag::NewTab, _) if on_plus => open_blank(ui),
                 _ => {}
             }

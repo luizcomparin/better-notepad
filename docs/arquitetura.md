@@ -8,13 +8,15 @@ Cada janela é um processo, com uma única thread. Várias janelas compartilham 
 main.rs → win::run
             ├─ session ── store (SQLite)
             ├─ tabs ───── editor (um Scintilla por aba) ── scintilla
+            │    ├─────── highlight (cores do Markdown) ── markdown
+            │    ├─────── preview (um RichEdit por janela) ── markdown
             │    └─────── document (arquivos)
             └─ find, goto, drop, print, theme
 ```
 
-`document` e `store` não dependem do Windows, para servirem a outras plataformas. Mantenha assim.
+`document`, `store` e `markdown` não dependem do Windows, para servirem a outras plataformas. Mantenha assim.
 
-O estado da interface fica em `thread_local!`, perto de quem o usa. `Ui` é uma cópia barata dos handles da janela, e `ui.edit()` devolve sempre o editor da aba ativa **naquele momento**.
+O estado da interface fica em `thread_local!`, perto de quem o usa. `Ui` é uma cópia barata dos handles da janela, e `ui.edit()` devolve sempre o editor da aba ativa **naquele momento**, mesmo quando ele está escondido atrás da visão formatada. `ui.view()` devolve o que está à mostra: é o que recebe o foco.
 
 ## Fluxos
 
@@ -48,6 +50,14 @@ O estado da interface fica em `thread_local!`, perto de quem o usa. `Ui` é uma 
 - A rolagem é em pixels e animada: `SCROLL` é a posição do quadro atual e `TARGET`, a de destino. O timer da animação só roda enquanto há movimento.
 - Quando as abas não cabem, surge embaixo delas uma faixa com o marcador de rolagem, que pode ser arrastado. Ela muda a altura da barra, e `layout` precisa rodar quando a quantidade de abas muda.
 
+**Markdown** (`tabs`, `highlight`, `preview`)
+- Uma aba é Markdown pela extensão do arquivo (`markdown::is_markdown`). Aba sem arquivo não é.
+- **Cores no editor:** o Scintilla não tem lexer; ele envia `SCN_STYLENEEDED` com o trecho a pintar, e `highlight::style_needed` pinta linha a linha. Cada linha guarda (`SCI_SETLINESTATE`) se termina dentro de um bloco de código. Os editores de Markdown são marcados por uma propriedade da janela.
+- **Visão formatada:** cada aba guarda `preview`, também no banco. Há um só RichEdit por janela, criado no primeiro uso. Ao mostrar uma aba formatada, o texto do editor vira RTF (`markdown::to_rtf`) e o editor é escondido. A visão abre na mesma proporção do texto em que o editor estava.
+- A visão é refeita quando o texto muda sem digitação (recarga do disco, desfazer pelo menu), ao trocar tema ou zoom, e 150 ms depois de a janela parar de mudar de largura.
+- Alternam a visão: Ctrl+Shift+V, Exibir > Visão formatada e o ícone ao lado do "×" nas abas de Markdown. Salvar com outra extensão volta a aba para o código.
+- **Links:** endereços da web abrem no navegador; caminhos relativos à pasta do arquivo abrem numa aba. Nada é executado.
+
 **Teclado** (loop em `win::run`)
 - A ordem importa: teclas da barra de busca, roda sobre as abas, zoom com a roda, atalhos do app e, por fim, Tab entre os controles da barra.
 
@@ -79,4 +89,5 @@ O estado da interface fica em `thread_local!`, perto de quem o usa. `Ui` é uma 
 4. **'\n' fora do editor, "\r\n" dentro.** `editor.rs` converte nas bordas. Posições são em bytes UTF-8 do texto interno.
 5. **Não guardar índice de aba através de uma caixa de mensagem.** Use o `id`, como em `tabs::activate`.
 6. **Não altere o texto ao tratar `SCN_MODIFIED`.** O Scintilla está no meio da mudança; deixe para `WM_TEXT_CHANGED`.
-7. **Formatação vale para todas as abas.** Fonte, zoom, quebra e tema percorrem `tabs::edits()`, e `create_editor` aplica o mesmo às novas.
+7. **Formatação vale para todas as abas.** Fonte, zoom, quebra e tema percorrem `tabs::edits()`, e `create_editor` aplica o mesmo às novas. A visão formatada acompanha por `preview::restyle`.
+8. **A visão formatada é só leitura.** Com ela à mostra, comandos que alteram o texto (desfazer, colar, data, linhas, cursores) não fazem nada, porque mexeriam no editor escondido. Buscar e ir para linha voltam para o código antes.

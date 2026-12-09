@@ -21,6 +21,7 @@ Implementado, mas nunca testado no app real:
 - Digitação por IME (japonês, chinês) e painel de emojis.
 - Atalhos de teclado, menu do botão direito e zoom com Ctrl + roda.
 - Monitores com escalas diferentes e modo de alto contraste.
+- Markdown: clique de verdade no ícone da aba, Ctrl+Shift+V pelo teclado, link abrindo no navegador e arrastar arquivo sobre a visão formatada. Testados só por comandos enviados ao app; o clique em link para outro `.md` foi testado.
 - Desligar o Windows com o app aberto.
 
 ## Limitações conhecidas
@@ -38,6 +39,15 @@ Implementado, mas nunca testado no app real:
 - Programas que esperam o editor fechar (como o `git commit`) não funcionam se já houver uma janela aberta: o arquivo vira aba e o processo termina na hora.
 - As margens e a impressora escolhidas não são lembradas ao fechar.
 - As barras de abas e de status não são lidas por leitores de tela.
+- **Markdown formatado:**
+  - Imagens aparecem como link `[descrição]`; notas de rodapé e HTML aparecem como texto.
+  - Só a citação mais interna tem a barra lateral.
+  - Localizar e ir para linha voltam para o código; não há busca na visão formatada.
+  - Imprimir uma aba formatada imprime o código.
+  - A posição ao alternar é aproximada (proporção do texto), e só vale do código para o formatado.
+  - Arquivos grandes demoram para formatar (ver [notas.md](notas.md#richedit-visão-formatada)).
+  - Aba sem arquivo não pode ser formatada; salve como `.md` antes.
+- **Cores do Markdown no editor:** títulos sublinhados com `===` ou `---` não são coloridos (só a linha de baixo), nem blocos de código feitos só com recuo.
 
 ## Ideias
 
@@ -53,6 +63,7 @@ Implementado, mas nunca testado no app real:
 - Diálogos no tema escuro.
 - Contador de ocorrências na barra de busca.
 - Números de linha (o Scintilla já tem).
+- Busca dentro da visão formatada do Markdown, e imagens nela.
 - Emojis coloridos, com DirectWrite; medir o custo antes.
 - Opção de começar sem restaurar a sessão.
 
@@ -60,7 +71,7 @@ Implementado, mas nunca testado no app real:
 - Informações de versão no `.exe`.
 
 **Plataformas**
-- Linux e Mac: cada um precisa de interface própria sobre `document` e `store`.
+- Linux e Mac: cada um precisa de interface própria sobre `document`, `store` e `markdown`.
 
 **Desempenho**
 - Processo em segundo plano, para abertura instantânea.
