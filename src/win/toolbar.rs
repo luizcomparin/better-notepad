@@ -1,5 +1,6 @@
-//! Barra de formatação do Markdown, logo abaixo das abas. Só aparece nas abas de Markdown;
-//! cada botão dispara um comando de `win.rs`, o mesmo do menu e dos atalhos.
+//! Barra de formatação do Markdown, logo abaixo das abas. Fica sempre à mostra, para a janela não
+//! pular ao trocar de aba; fora do Markdown, os botões ficam desabilitados. Cada botão dispara um
+//! comando de `win.rs`, o mesmo do menu e dos atalhos.
 
 use super::{command, preview, scale, tabs, theme, wide, Ui};
 use super::{
@@ -59,7 +60,7 @@ thread_local! {
 }
 
 pub unsafe fn height(ui: Ui) -> i32 {
-    if tabs::active_is_markdown() { scale(ui, 34) } else { 0 }
+    scale(ui, 34)
 }
 
 /// Área de cada botão (`None` nos separadores), com a barra começando em `top`.
@@ -98,9 +99,9 @@ unsafe fn redraw(ui: Ui) {
     InvalidateRect(ui.main, &RECT { left: 0, top, right: client.right, bottom: top + height(ui) }, 0);
 }
 
-/// Com a visão formatada, só o botão de alternar funciona.
+/// Fora do Markdown, nenhum botão funciona; com a visão formatada, só o de alternar.
 unsafe fn enabled(index: usize) -> bool {
-    index == TOGGLE || !preview::is_shown()
+    tabs::active_is_markdown() && (index == TOGGLE || !preview::is_shown())
 }
 
 pub unsafe fn paint(ui: Ui, dc: HDC) {
@@ -108,9 +109,6 @@ pub unsafe fn paint(ui: Ui, dc: HDC) {
     let mut client: RECT = zeroed();
     GetClientRect(ui.main, &mut client);
     let bar = RECT { left: 0, top: 0, right: client.right, bottom: height(ui) };
-    if bar.bottom == 0 {
-        return;
-    }
     let colors = theme::colors();
     // Desenha fora da tela e copia, para não piscar.
     let memory = CreateCompatibleDC(dc);
@@ -210,10 +208,11 @@ pub unsafe fn mouse_left(ui: Ui) {
     }
 }
 
-/// Atualiza as dicas que aparecem ao parar o mouse sobre os botões.
+/// Atualiza as dicas que aparecem ao parar o mouse sobre os botões. Só no Markdown: sem ele os
+/// botões estão desabilitados, e a comctl32 nem precisa ser carregada.
 pub unsafe fn place(ui: Ui) {
     let top = tabs::bottom(ui);
-    let visible = height(ui) > 0;
+    let visible = tabs::active_is_markdown();
     if TIP.get().is_null() {
         if !visible {
             return;

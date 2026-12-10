@@ -305,8 +305,8 @@ fn drop_slot(ui: Ui, rows: &[Row], drag: Drag) -> Option<Slot> {
     nearest(&slots(rows, drag.row), y * 4 / row_height(ui).max(1))
 }
 
-/// Solta a linha arrastada. Entre blocos ela muda de lugar; com Ctrl (`copy`), fica também onde
-/// estava: a aba continua no grupo, ou o arquivo continua nos favoritos.
+/// Solta a linha arrastada. A aba levada do grupo para os arquivos sai do grupo, a não ser com
+/// Ctrl (`copy`). O arquivo levado para um grupo entra nele e continua favorito.
 unsafe fn drop_row(ui: Ui, drag: Drag, copy: bool) {
     let rows = rows();
     let Some(slot) = drop_slot(ui, &rows, drag) else {
@@ -383,10 +383,8 @@ unsafe fn drop_row(ui: Ui, drag: Drag, copy: bool) {
             if !tabs::with(|tab| tab.path.as_deref().is_some_and(|p| session::same_path(p, &path))) {
                 return;
             }
+            // O arquivo continua favorito: a aba aparece no grupo e entre os arquivos (pedido do usuário).
             tabs::move_to_group(ui, tabs::active_id(), Some(group), at);
-            if !copy {
-                session::set_favorite(&path, false);
-            }
             reload();
             InvalidateRect(ui.main, null(), 0);
         }

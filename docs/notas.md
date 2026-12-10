@@ -18,7 +18,7 @@
 | Sem Copilot | O alvo é o Bloco de Notas clássico, com abas e sessão |
 | Visão formatada do Markdown num RichEdit, e não num navegador embutido (WebView2) | O RichEdit já vem no Windows: +2,5 MB de RAM e abre na hora, contra 80 a 120 MB e meio segundo. O preço: imagens viram link e o layout é mais simples. Escolha do usuário |
 | `pulldown-cmark` para ler o Markdown | Segue o CommonMark, sem dependências pesadas; acrescentou 0,25 MB ao `.exe` |
-| Barra de formatação só no Markdown | Um `.txt` não guarda formatação: o negrito sumiria ao salvar. Decidido com o usuário; `.rtf` com texto rico de verdade ficou como ideia |
+| Barra de formatação só funciona no Markdown; nos outros arquivos aparece desabilitada | Um `.txt` não guarda formatação: o negrito sumiria ao salvar. Decidido com o usuário; `.rtf` com texto rico de verdade ficou como ideia. Ela fica sempre à mostra, a pedido do usuário, para a janela não mudar de altura ao trocar de aba |
 | Cores do Markdown feitas por nós, e não pelo Lexilla | O Lexilla traria todos os lexers do Scintilla por causa de um. O nosso é uma função testável em `markdown.rs` |
 | Imagem no texto como selo (ícone e título), e não a imagem dentro da linha | O Scintilla só desenha texto, e não alteramos o código dele. O selo é o próprio `![título](caminho)` com partes invisíveis; a imagem aparece ao clicar (visualizador) ou ao parar o mouse (miniatura). Pedido do usuário |
 | Imagens copiadas para a pasta `imagens`, ao lado do arquivo, com caminho relativo | Escolha do usuário: a pasta pode ser copiada inteira, e o Markdown abre igual no GitHub e no VS Code. Também nos `.txt`, onde outros programas mostram o texto da referência |
