@@ -68,7 +68,8 @@ O usuário achou a abertura rápida. A meta de 50 ms não foi atingida, e quase 
 | `instalador.iss` | Instalador (Inno Setup), por usuário: copia o `.exe`, cria o atalho, registra os tipos de arquivo e desinstala. Gera `target/instalador/BetterNotepad-Setup.exe` |
 | `instalar.ps1` | Compila o app e o instalador e instala (ou atualiza, ou desinstala) na máquina de quem desenvolve |
 | `LICENSE`, `THIRD_PARTY_NOTICES.md` | Licença MIT e licenças do Scintilla e das dependências |
-| `site/` | Página de download (GitHub Pages): `index.html`, ícone e captura de tela |
+| `site/` | Página de download (GitHub Pages): `index.html`, ícone, a captura principal (`screenshot.png`, também no README) e as da galeria |
+| `ferramentas/capturas/` | Scripts que refazem as capturas de tela da página, cada uma numa janela de teste com banco e arquivos de exemplo |
 | `CONTRIBUTING.md`, `.github/ISSUE_TEMPLATE/` | Como contribuir e os formulários de issue (problema, ideia) |
 | `.github/workflows/` | `ci.yml` (testes e clippy a cada push), `release.yml` (versão publicada a cada tag `v*`) e `pages.yml` (publica `site/`) |
 
