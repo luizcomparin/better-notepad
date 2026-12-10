@@ -75,7 +75,7 @@
 
 ## Build
 
-- A comdlg32, a shell32, a comctl32 e a gdiplus são carregadas sob demanda (`/DELAYLOAD`). Ao abrir, a gdiplus não aparece entre os módulos do processo. O ganho na abertura não foi comprovado. A comctl32 só é usada pelas dicas da barra do Markdown.
+- A comdlg32, a shell32, a comctl32 e a gdiplus são carregadas sob demanda (`/DELAYLOAD`). Ao abrir, a gdiplus não aparece entre os módulos do processo. O ganho na abertura não foi comprovado. A comctl32 só é usada pelas dicas flutuantes (barra do Markdown, abas e barra lateral), carregada na primeira que aparece.
 - `LoadImageW` recebe o número do ícone como ponteiro, com `without_provenance(1)`. Trocar por `ptr::dangling::<u16>()`, como o clippy sugere para `1 as *const u16`, daria 2 e quebraria o ícone.
 - **"Acesso negado" ao compilar em release:** o usuário está com o app aberto. Não o feche: mova `target/release/better-notepad.exe` para outra pasta (o Windows permite mover um `.exe` em uso) e compile de novo.
 - Compilar exige o Build Tools da Microsoft, com o componente de C++ e o SDK do Windows.

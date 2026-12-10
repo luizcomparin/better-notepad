@@ -328,6 +328,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_MOUSELEAVE => {
             pathbar::mouse_left(ui);
             toolbar::mouse_left(ui);
+            tabs::mouse_left(ui);
         }
         WM_CAPTURECHANGED => tabs::cancel_drag(),
         WM_ERASEBKGND => return 1,
@@ -1134,6 +1135,36 @@ unsafe fn send(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT 
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
+}
+
+/// Dica flutuante de texto variável sobre `owner`: uma só ferramenta, refeita a cada chamada com o
+/// retângulo e o texto do que está sob o mouse (`None` a tira). A dica é criada na primeira vez
+/// que há o que mostrar. Chame só quando o que está sob o mouse muda: refazer esconde a dica.
+unsafe fn hover_tip(tip: &'static std::thread::LocalKey<Cell<HWND>>, owner: HWND, area: Option<(RECT, &str)>) {
+    if tip.get().is_null() {
+        if area.is_none() {
+            return;
+        }
+        let controls = INITCOMMONCONTROLSEX { dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_BAR_CLASSES };
+        InitCommonControlsEx(&controls);
+        let style = WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX;
+        let parent = GetAncestor(owner, GA_ROOT);
+        let window = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, null(), style, 0, 0, 0, 0, parent, null_mut(), GetModuleHandleW(null()), null());
+        tip.set(window);
+        theme::style_tooltip(window);
+    }
+    let mut info: TTTOOLINFOW = zeroed();
+    info.cbSize = size_of::<TTTOOLINFOW>() as u32;
+    info.hwnd = owner;
+    SendMessageW(tip.get(), TTM_DELTOOLW, 0, (&raw const info) as LPARAM);
+    if let Some((rect, text)) = area {
+        let mut text = wide(text);
+        info.uFlags = TTF_SUBCLASS;
+        info.rect = rect;
+        info.lpszText = text.as_mut_ptr();
+        // A dica copia o texto.
+        SendMessageW(tip.get(), TTM_ADDTOOLW, 0, (&raw const info) as LPARAM);
+    }
 }
 
 unsafe fn message(owner: HWND, text: &str, flags: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {

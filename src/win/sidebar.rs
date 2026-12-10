@@ -106,7 +106,7 @@ thread_local! {
     static RESIZING: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
     static DRAG: Cell<Option<Drag>> = const { Cell::new(None) };
     static SCROLL: Cell<i32> = const { Cell::new(0) };
-    /// Dica flutuante dos botões "Selecionar pasta", criada na primeira vez que o mouse passa por um.
+    /// Dica flutuante do que está sob o mouse (`tip_at`), criada na primeira vez que há o que mostrar.
     static TIP: Cell<HWND> = const { Cell::new(null_mut()) };
 }
 
@@ -496,33 +496,46 @@ unsafe fn button_rect(ui: Ui, spot: Spot) -> Option<RECT> {
     Some(RECT { left: button_left(ui, right), top, right: right - scale(ui, 4), bottom })
 }
 
-/// Põe a dica sobre o botão sob o mouse, ou a tira.
-unsafe fn update_tip(ui: Ui) {
-    let rect = HOT.get().and_then(|spot| button_rect(ui, spot));
-    if TIP.get().is_null() {
-        if rect.is_none() {
-            return;
-        }
-        let controls = INITCOMMONCONTROLSEX { dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_BAR_CLASSES };
-        InitCommonControlsEx(&controls);
-        let style = WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX;
-        let tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, null(), style, 0, 0, 0, 0, ui.main, null_mut(), GetModuleHandleW(null()), null());
-        TIP.set(tip);
-        theme::style_tooltip(tip);
-        let mut text = wide(CHOOSE_TIP);
-        let mut info: TTTOOLINFOW = zeroed();
-        info.cbSize = size_of::<TTTOOLINFOW>() as u32;
-        info.uFlags = TTF_SUBCLASS;
-        info.hwnd = WINDOW.get();
-        info.lpszText = text.as_mut_ptr();
-        // A dica copia o texto.
-        SendMessageW(tip, TTM_ADDTOOLW, 0, (&raw const info) as LPARAM);
+/// Texto e lugar da dica do que está sob o mouse: o nome inteiro ou o caminho, que podem não
+/// caber na linha, e o nome dos botões "Selecionar pasta".
+unsafe fn tip_at(ui: Ui, spot: Spot) -> Option<(RECT, String)> {
+    if let Some(rect) = button_rect(ui, spot) {
+        return Some((rect, CHOOSE_TIP.to_owned()));
     }
-    let mut info: TTTOOLINFOW = zeroed();
-    info.cbSize = size_of::<TTTOOLINFOW>() as u32;
-    info.hwnd = WINDOW.get();
-    info.rect = rect.unwrap_or(zeroed());
-    SendMessageW(TIP.get(), TTM_NEWTOOLRECTW, 0, (&raw const info) as LPARAM);
+    let mut client: RECT = zeroed();
+    GetClientRect(WINDOW.get(), &mut client);
+    let row = row_height(ui);
+    let line = |top: i32| RECT { left: 0, top, right: client.right - scale(ui, 5), bottom: top + row };
+    match spot {
+        Spot::Row(index) => {
+            let text = match rows().into_iter().nth(index)? {
+                Row::Group { name, count, .. } => format!("{name} · {}", if count == 1 { "1 aba".to_owned() } else { format!("{count} abas") }),
+                Row::GroupTab { name, path, .. } => path.map_or(name, |p| p.display().to_string()),
+                Row::Closed { name, count, .. } => {
+                    format!("{name} · fechado · {}", if count == 1 { "1 arquivo".to_owned() } else { format!("{count} arquivos") })
+                }
+                Row::File(file) => path_of(file)?.display().to_string(),
+            };
+            Some((line(header_height(ui) + index as i32 * row - SCROLL.get()), text))
+        }
+        Spot::Entry(index) => {
+            let entry = explorer::lines().into_iter().nth(index)?;
+            let top = folder_top(ui, &rows()) + header_height(ui) + index as i32 * row - SCROLL.get();
+            let mut rect = line(top);
+            if entry.root.is_some() {
+                // O botão tem a dica dele.
+                rect.right = button_left(ui, client.right - 1);
+            }
+            Some((rect, entry.entry.path.display().to_string()))
+        }
+        _ => None,
+    }
+}
+
+/// Põe a dica sobre o que está sob o mouse, ou a tira.
+unsafe fn update_tip(ui: Ui) {
+    let tip = HOT.get().and_then(|spot| tip_at(ui, spot));
+    super::hover_tip(&TIP, WINDOW.get(), tip.as_ref().map(|(rect, text)| (*rect, text.as_str())));
 }
 
 /// O tema mudou.

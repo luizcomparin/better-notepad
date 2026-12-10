@@ -111,6 +111,10 @@ thread_local! {
     static GROUPS: RefCell<Vec<Group>> = const { RefCell::new(Vec::new()) };
     /// Grupo recolhido sob a aba arrastada: soltá-la ali a põe no grupo.
     static HOVER: Cell<Option<i64>> = const { Cell::new(None) };
+    /// Dica flutuante com o caminho da aba ou o nome do grupo sob o mouse.
+    static TIP: Cell<HWND> = const { Cell::new(null_mut()) };
+    /// O que a dica mostra agora: texto e retângulo (`None`: nada).
+    static TIP_ON: RefCell<Option<(String, [i32; 4])>> = const { RefCell::new(None) };
 }
 
 impl Tab {
@@ -1947,6 +1951,29 @@ pub fn cancel_drag() {
     HOVER.set(None);
 }
 
+/// Põe a dica sobre a aba ou o grupo sob o mouse, ou a tira. Só refaz a dica quando o texto ou o
+/// lugar mudam, porque refazer a esconde.
+unsafe fn set_tip(ui: Ui, tip: Option<(String, RECT)>) {
+    let key = tip.as_ref().map(|(text, r)| (text.clone(), [r.left, r.top, r.right, r.bottom]));
+    if TIP_ON.with_borrow(|on| *on == key) {
+        return;
+    }
+    TIP_ON.set(key);
+    super::hover_tip(&TIP, ui.main, tip.as_ref().map(|(text, rect)| (*rect, text.as_str())));
+}
+
+/// O mouse saiu da janela.
+pub unsafe fn mouse_left(ui: Ui) {
+    set_tip(ui, None);
+}
+
+/// O tema mudou.
+pub unsafe fn restyle() {
+    if !TIP.get().is_null() {
+        theme::style_tooltip(TIP.get());
+    }
+}
+
 /// Clique troca, arrastar reordena, "×" ou botão do meio fecha, "+" abre, faixa de baixo rola.
 /// Nas abas de Markdown, o ícone ao lado do "×" alterna entre código e formatado.
 /// Clique no nome de um grupo ou na pílula abre ou recolhe o grupo; arrastar o move.
@@ -1977,6 +2004,32 @@ pub unsafe fn mouse(ui: Ui, msg: u32, wparam: WPARAM, lparam: LPARAM) {
     let on_toggle = markdown && !on_close && from_right <= strip.button * 3 / 2;
     let plus = strip.bar.total.min(strip.view);
     let on_plus = on_tabs && (plus..plus + strip.button).contains(&x);
+    if msg != WM_MOUSEMOVE || DRAG.get() != Drag::Nothing {
+        set_tip(ui, None);
+    } else {
+        // Dica com o caminho da aba (ou o nome, sem arquivo) ou o nome do grupo, que podem não caber.
+        let offset = SCROLL.get().round() as i32;
+        let area = |left: i32, right: i32, top: i32, bottom: i32| RECT {
+            left: (left - offset).max(0),
+            top: top + strip_top(ui),
+            right: (right - offset).min(strip.view),
+            bottom: bottom + strip_top(ui),
+        };
+        let group_name = |id: i64| GROUPS.with_borrow(|groups| groups.iter().find(|g| g.id == id).map(|g| g.name.clone()));
+        let tip = if let (Some(index), Some(item)) = (index, item) {
+            let text = TABS.with_borrow(|tabs| tabs[index].path.as_ref().map_or_else(|| tabs[index].name(), |p| p.display().to_string()));
+            Some((text, area(item.left, item.right(), top, bottom)))
+        } else if let (Some(group), Some(item)) = (pill, item) {
+            let count = slots().iter().filter(|&&g| g == Some(group)).count();
+            group_name(group).map(|name| (pill_label(&name, count), area(item.left, item.right(), top, bottom)))
+        } else if let Some(group) = header {
+            let frame = strip.bar.frame(group);
+            group_name(group).filter(|name| !name.is_empty()).zip(frame).map(|(name, f)| (name, area(f.left, f.right, 0, top)))
+        } else {
+            None
+        };
+        set_tip(ui, tip);
+    }
     match msg {
         WM_LBUTTONDOWN => {
             let drag = match (index, id, group) {

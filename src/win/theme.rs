@@ -133,6 +133,7 @@ pub unsafe fn apply(ui: Ui) {
     preview::restyle(ui);
     toolbar::restyle();
     sidebar::restyle();
+    tabs::restyle();
     RedrawWindow(ui.main, null_mut(), null_mut(), RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
 }
 

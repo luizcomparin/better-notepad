@@ -12,7 +12,8 @@ Implementado, mas nunca testado no app real:
 
 - Instalação: desinstalar pelas Configurações. Foram vistos: o registro gravado, a cópia instalada, a atualização com o app aberto (numa pasta de teste) e, pelo usuário, abrir um `.txt` com duplo clique e o atalho do Menu Iniciar.
 - Arrastar na barra lateral com o mouse de verdade (a linha e o contorno que mostram onde o item cai), manter a aba no grupo com Ctrl e soltar num grupo fechado na lista. Foram vistos, por mensagens de mouse enviadas à barra: arquivos e abas de grupo trocando de lugar, um grupo indo para o topo, uma aba indo do grupo para os arquivos e um arquivo indo para dentro de outro grupo, com tudo gravado no banco.
-- Pastas fixadas: a dica flutuante dos botões "Selecionar pasta" (o hover não aparece com mensagens enviadas ao app), os menus de botão direito (desafixar, fixar uma subpasta), recolher a seção e soltar um arquivo da árvore num grupo. Foram vistos, com cliques e o diálogo operados por script: a pasta antiga do banco virando a primeira fixada, o diálogo abrindo dentro da pasta do botão, um arquivo escolhido abrindo numa aba, "Selecionar pasta" fixando uma segunda pasta (aberta, sem abrir a mesma pasta dentro da primeira), abrir uma pasta e um arquivo na árvore e um arquivo arrastado da árvore virando favorito.
+- Dicas ao passar o mouse nas linhas da barra lateral (favoritos, grupos e pastas fixadas) e na pílula e no nome dos grupos de abas. Foram vistas, com o cursor movido por script numa janela de teste: a dica com o caminho completo numa aba e a do botão "Selecionar pasta".
+- Pastas fixadas: os menus de botão direito (desafixar, fixar uma subpasta), recolher a seção e soltar um arquivo da árvore num grupo. Foram vistos, com cliques e o diálogo operados por script: a pasta antiga do banco virando a primeira fixada, o diálogo abrindo dentro da pasta do botão, um arquivo escolhido abrindo numa aba, "Selecionar pasta" fixando uma segunda pasta (aberta, sem abrir a mesma pasta dentro da primeira), abrir uma pasta e um arquivo na árvore e um arquivo arrastado da árvore virando favorito.
 - Grupos favoritos fechados: Fechar o grupo pelo menu (todas as abas guardadas), o menu de botão direito do grupo fechado e o aviso de arquivos que sumiram. Foram vistos, por comandos enviados ao app: fechar as duas abas de um grupo favorito, o grupo aparecendo como fechado e o clique que o reabre com as abas.
 - Grupos favoritos: o item do menu do grupo, abrir e fechar o grupo na barra lateral com o mouse, clicar numa aba do grupo e o menu do grupo na barra lateral. Foram vistos, com o grupo criado direto no banco de teste: a estrela no contorno e na pílula, o grupo aberto com as abas e a aba ativa destacada nos dois lugares.
 
@@ -80,7 +81,7 @@ Implementado, mas nunca testado no app real:
 ## Ideias
 
 **Abas**
-- Destaque ao passar o mouse e dica com o caminho completo.
+- Destaque ao passar o mouse.
 
 **Notas**
 - Busca em todas as notas, inclusive as fechadas.
