@@ -11,7 +11,7 @@ Substituto leve do Bloco de Notas para Windows 11 (64 bits; deve funcionar no Wi
 
 A interface é em português.
 
-![Better Notepad com duas abas, um arquivo Markdown e a barra lateral](site/screenshot.png)
+![Better Notepad com abas em grupos, um arquivo Markdown e a barra lateral](site/screenshot.png)
 
 ## Instalar
 

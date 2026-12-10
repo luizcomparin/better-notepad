@@ -68,6 +68,13 @@
     .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
     .card strong { display: block; margin-bottom: 2px; }
     .card span { color: var(--muted); font-size: 0.95rem; }
+    .gallery { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 18px; }
+    .gallery figure { margin: 0; }
+    .gallery a { display: block; }
+    .gallery img { width: 100%; display: block; border-radius: 10px; border: 1px solid var(--border); }
+    .gallery a:hover img { border-color: var(--accent); }
+    .gallery figcaption { margin-top: 8px; font-size: 0.95rem; color: var(--muted); }
+    .gallery figcaption strong { color: var(--text); }
     ol.steps { padding-left: 22px; }
     ol.steps li { margin-bottom: 10px; }
     .note { background: var(--warn-bg); border: 1px solid var(--warn-border); border-radius: 10px; padding: 12px 16px; font-size: 0.95rem; }
@@ -101,7 +108,7 @@
       <p class="meta" id="release-meta">&nbsp;</p>
     </header>
 
-    <div class="shot"><img src="screenshot.png" alt="Tela do Better Notepad com duas abas, um arquivo Markdown colorido e a barra lateral com favoritos e uma pasta fixada" onerror="this.parentElement.remove()"></div>
+    <div class="shot"><img src="screenshot.png" alt="Tela do Better Notepad com abas em grupos coloridos, um arquivo Markdown e a barra lateral com favoritos e uma pasta fixada" onerror="this.parentElement.remove()"></div>
 
     <section>
       <h2>O que ele faz</h2>
@@ -112,6 +119,28 @@
         <div class="card"><strong>Markdown</strong><span>Cores no texto, visão formatada com <kbd>Ctrl+Shift+V</kbd> e uma barra com negrito, listas, tabelas e links.</span></div>
         <div class="card"><strong>Imagens no texto</strong><span>Arraste ou cole uma imagem: ela vira um selo que abre a imagem com um clique.</span></div>
         <div class="card"><strong>Barra lateral</strong><span>Arquivos favoritos e pastas fixadas, navegáveis em árvore. Tema claro e escuro.</span></div>
+      </div>
+    </section>
+
+    <section>
+      <h2>Veja em ação</h2>
+      <div class="gallery">
+        <figure>
+          <a href="markdown.png"><img src="markdown.png" loading="lazy" alt="Arquivo Markdown na visão formatada, com títulos, lista e tabela"></a>
+          <figcaption><strong>Visão formatada do Markdown.</strong> Títulos, listas, tabelas e código, com <kbd>Ctrl+Shift+V</kbd>.</figcaption>
+        </figure>
+        <figure>
+          <a href="imagens.png"><img src="imagens.png" loading="lazy" alt="Texto com duas imagens mostradas como selos"></a>
+          <figcaption><strong>Imagens no texto.</strong> Cole ou arraste uma imagem: ela vira um selo, e o arquivo fica junto da nota.</figcaption>
+        </figure>
+        <figure>
+          <a href="visualizador.png"><img src="visualizador.png" loading="lazy" alt="Imagem aberta no visualizador, no lugar do editor"></a>
+          <figcaption><strong>Visualizador de imagens.</strong> Um clique no selo abre a imagem; a roda dá zoom e o Esc volta ao texto.</figcaption>
+        </figure>
+        <figure>
+          <a href="cursores.png"><img src="cursores.png" loading="lazy" alt="Tema claro com a mesma palavra selecionada em cinco linhas"></a>
+          <figcaption><strong>Vários cursores e tema claro.</strong> <kbd>Ctrl+D</kbd> seleciona a próxima ocorrência para editar todas de uma vez.</figcaption>
+        </figure>
       </div>
     </section>
 
