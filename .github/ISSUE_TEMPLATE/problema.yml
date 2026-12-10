@@ -1,0 +1,36 @@
+name: Problema
+description: Algo não funciona como deveria
+labels: [bug]
+body:
+  - type: textarea
+    id: oque
+    attributes:
+      label: O que aconteceu
+      description: O que você fez, o que esperava e o que aconteceu.
+      placeholder: |
+        1. Abri um arquivo .md
+        2. Apertei Ctrl+Shift+V
+        3. A janela fechou
+    validations:
+      required: true
+  - type: input
+    id: versao
+    attributes:
+      label: Versão do Better Notepad
+      description: Está em Ajuda > Sobre o Better Notepad.
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows
+      description: Por exemplo, Windows 11 24H2 ou Windows 10 22H2 (em Configurações > Sistema > Sobre).
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: erro.log
+      description: Se o app fechou mostrando um erro, cole aqui o fim do arquivo %LOCALAPPDATA%\BetterNotepad\erro.log.
+      render: text

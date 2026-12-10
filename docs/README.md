@@ -1,6 +1,6 @@
 # Documentação de desenvolvimento
 
-Ponto de partida para agentes que vão mexer no Better Notepad.
+Ponto de partida para quem vai mexer no Better Notepad, pessoa ou agente. Nestes arquivos, "o usuário" é o autor do projeto, que decide o que entra; quem usa o app é chamado de outro jeito. Para contribuir de fora, veja também [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 **O código é a fonte da verdade.** Estes arquivos dizem onde procurar e por que as coisas são como são. Antes de corrigir ou criar algo, leia o código envolvido. Se ele contradisser a documentação, vale o código: corrija a documentação na mesma mudança.
 
@@ -67,6 +67,7 @@ O usuário achou a abertura rápida. A meta de 50 ms não foi atingida, e quase 
 | `instalar.ps1` | Compila o app e o instalador e instala (ou atualiza, ou desinstala) na máquina de quem desenvolve |
 | `LICENSE`, `THIRD_PARTY_NOTICES.md` | Licença MIT e licenças do Scintilla e das dependências |
 | `site/` | Página de download (GitHub Pages): `index.html`, ícone e captura de tela |
+| `CONTRIBUTING.md`, `.github/ISSUE_TEMPLATE/` | Como contribuir e os formulários de issue (problema, ideia) |
 | `.github/workflows/` | `ci.yml` (testes e clippy a cada push), `release.yml` (versão publicada a cada tag `v*`) e `pages.yml` (publica `site/`) |
 
 ## Onde mexer

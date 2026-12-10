@@ -1,0 +1,11 @@
+name: Ideia
+description: Sugira uma melhoria ou um recurso novo
+labels: [enhancement]
+body:
+  - type: textarea
+    id: ideia
+    attributes:
+      label: O que você gostaria
+      description: Conte o que quer fazer e o que hoje atrapalha. O Better Notepad prioriza a leveza, então nem toda ideia entra, mas todas são lidas.
+    validations:
+      required: true
