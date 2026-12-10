@@ -125,6 +125,10 @@ O estado da interface fica em `thread_local!`, perto de quem o usa. `Ui` é uma 
 - **Miniatura:** parar o mouse 0,4 s sobre um selo (`SCN_DWELLSTART`) mostra a imagem reduzida logo abaixo, numa janela que não toma o foco. Mover o mouse ou digitar a esconde. A última miniatura fica guardada.
 - O GDI+ (`picture`) só é carregado quando uma imagem é aberta, colada ou mostrada.
 
+**Números de linha e contador da busca**
+- Números de linha: margem 0 do Scintilla, ligada por padrão (Exibir > Números de linha, configuração `line_numbers`). A largura acompanha os dígitos da última linha (no mínimo 3), recalculada em `WM_TEXT_CHANGED`, `update_title` e `theme::style_text` (fonte, zoom e tema).
+- Contador da busca: depois de cada busca que acha algo, `Query::count` percorre o texto e mostra "3 de 12" no campo de resultado da barra. Para em 10.000 ocorrências ("mais de 10000"), para não pesar em arquivos enormes.
+
 **Teclado** (loop em `win::run`)
 - A ordem importa: teclas da barra de busca, roda sobre as abas, roda sobre a barra lateral, zoom com a roda, atalhos do app e, por fim, Tab entre os controles da barra.
 

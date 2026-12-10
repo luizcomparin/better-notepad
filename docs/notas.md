@@ -12,7 +12,8 @@
 | `windows-sys`, e não `windows` | Bindings crus, sem camada extra. O Scintilla é falado por mensagens, declaradas em `scintilla.rs` |
 | Barras de abas e de status desenhadas à mão | As do Windows não têm tema escuro |
 | Grupos de abas mostrados na própria barra (contorno e pílula), sem atalhos de teclado | Pedido do usuário, com cores à moda do Chrome. A ordem dos grupos vem das abas, para não haver duas ordens para manter em acordo |
-| Diálogos padrão do Windows (comdlg32) para abrir, salvar, fonte e impressão | Pouco código e já traduzidos. Ficam claros no tema escuro |
+| Diálogos padrão do Windows (comdlg32) para abrir, salvar, fonte e impressão | Pouco código e já traduzidos. No tema escuro, os clássicos são escurecidos por nós (ver abaixo) |
+| Diálogos escuros por um gancho WH_CBT só enquanto o diálogo está aberto (`theme::dark_dialogs`), e não diálogos próprios | Pedido do usuário. Funciona para as mensagens, fonte, configurar página e os diálogos de `prompt`, sem reescrevê-los. O gancho existe só durante a chamada, para não custar nada no resto do tempo. Abrir e salvar (IFileDialog) já saem escuros com o `SetPreferredAppMode` que o app chama |
 | Barra de busca própria, no lugar do diálogo da comdlg32 | Pedido do usuário: fica dentro da janela, segue o tema e busca enquanto se digita. Usa controles nativos (botões owner-draw), para o teclado funcionar |
 | Verificar o disco por timer, e não com notificações do sistema | Mais simples, e só consulta um arquivo por vez |
 | Sem Copilot | O alvo é o Bloco de Notas clássico, com abas e sessão |
@@ -40,6 +41,7 @@
 - **`SCI_GETMODIFY` diz se houve edição desde o ponto salvo, não se o texto mudou.** Escrever e apagar deixa o editor "modificado"; por isso `is_modified` compara com o resumo do texto salvo.
 - **Não há mensagem para marcar o texto como alterado.** `force_modified` usa o `GWLP_USERDATA` da janela, que o Scintilla não usa.
 - **Ctrl+D e "todas as ocorrências"** usam o alvo e as opções de busca globais do editor: defina os dois antes.
+- **O estilo dos números de linha (`STYLE_LINENUMBER`) não recebe o fundo do padrão** com `SCI_STYLECLEARALL`: sem `SCI_STYLESETBACK` próprio, a margem fica cinza clara no tema escuro. A largura da margem é recalculada pelos dígitos da última linha (`editor::set_line_numbers`) ao mudar o texto, a aba, a fonte ou o zoom.
 - **Linhas enormes são lentas:** cerca de 2 ms por tecla numa linha de 40 mil caracteres.
 - **Atualizar a versão:** troque `src`, `include` e `win32` (sem `ScintillaDLL.cxx`) pelos do pacote oficial. A licença precisa continuar junto.
 - **`SCN_STYLENEEDED` chega de todos os editores,** não só dos de Markdown, porque nenhum tem lexer. Os outros recebem estilo 0, o que também faz o Scintilla parar de pedir.
@@ -59,6 +61,8 @@
 - **Arquivos grandes demoram:** 1 MB de Markdown cheio de tabelas e código leva uns 3 s no RichEdit (a conversão é 50 ms). Um README comum leva cerca de 0,1 s.
 
 ## Win32
+
+- **Diálogos escuros** (`theme::dark_dialogs`): toda chamada que abre um diálogo modal passa por ela (`message`, `goto`, `prompt`, fonte, configurar página, imprimir). Diálogo novo que não passar fica claro no tema escuro. Armadilhas descobertas: caixas de seleção, opções e molduras com o tema `DarkMode_Explorer` escrevem o texto escuro, ilegível; por isso ficam sem tema (`SetWindowTheme` com textos vazios) e usam a cor de `WM_CTLCOLORSTATIC`, e as molduras são redesenhadas (`group_box_proc`), porque sem tema têm uma borda branca em relevo. A moldura não pode pintar o próprio interior: os controles de dentro são irmãos dela e seriam apagados. A MessageBox pinta a faixa dos botões no próprio `WM_PAINT`, que trocamos inteiro. As listas do diálogo de fonte são desenhadas pelo diálogo com as cores claras do sistema; `draw_list_item` as redesenha, e uma fonte sem as letras do próprio nome (de símbolos) é escrita na fonte normal.
 
 - **Menu e barra de rolagem escuros** usam mensagens (`WM_UAHDRAWMENU`) e funções da uxtheme (ordinais 133, 135 e 136) não documentadas. Uma atualização do Windows pode quebrá-las.
 - **`WM_SIZE` chega antes de haver abas,** durante a abertura. O que roda em `layout` ou nesse tratamento precisa aceitar a lista vazia; um pânico ali fecha o app sem nenhuma mensagem.

@@ -15,6 +15,8 @@ Nada aqui está aprovado só por estar na lista: confirme com o usuário antes d
 Implementado, mas nunca testado no app real:
 
 - Instalador: as telas, com o mouse; desinstalar pelas Configurações; a recusa de desinstalar com o app aberto; o aviso do SmartScreen numa máquina que baixou o arquivo; o instalador num Windows 10. Foram vistos, na variante de teste em modo silencioso: o registro gravado (as 28 extensões), atalho, entrada em Aplicativos instalados, a atualização com o app aberto (o app continuou rodando e a cópia antiga foi apagada na instalação seguinte) e a desinstalação removendo pasta, chaves e atalho. Pelo usuário, com o script antigo: abrir um `.txt` com duplo clique e o atalho do Menu Iniciar.
+- Diálogos no tema escuro: o de nome do grupo, o de imprimir (no Windows 11 ele abriu fora do alcance do script, talvez o diálogo novo do sistema) e uma mensagem aberta de dentro de outro diálogo (o aviso de linha inválida no ir para linha). Foram vistos, em capturas com o tema escuro: a mensagem do Sobre (com a faixa dos botões), ir para linha, fonte (lista de fontes redesenhada, cada nome na própria fonte) e configurar página (molduras redesenhadas). Abrir e salvar já saíam escuros.
+- Números de linha e contador da busca: vistos numa janela de teste no tema escuro ("3 de 13" depois de dois Enter); faltam o tema claro, o zoom e desligar pelo menu com o mouse.
 - Aviso de versão nova: clicar no item da barra de menus com o mouse de verdade e a aparência no tema claro. Foram vistos, numa janela de teste: o item aparecendo à direita da barra (tema escuro) a partir do banco, a consulta automática de verdade ao GitHub tirando-o e gravando a data e a versão, Procurar atualizações agora respondendo "Você já está na versão mais recente (1.0.0)" e Avisar sobre novas versões desligando.
 - Aviso de erro (`report_panics`): nunca disparado; não há como provocar um pânico sem mudar o código. O "Sobre" foi visto, por comando enviado ao app.
 - Arrastar na barra lateral com o mouse de verdade (a linha e o contorno que mostram onde o item cai), manter a aba no grupo com Ctrl e soltar num grupo fechado na lista. Foram vistos, por mensagens de mouse enviadas à barra: arquivos e abas de grupo trocando de lugar, um grupo indo para o topo, uma aba indo do grupo para os arquivos e um arquivo indo para dentro de outro grupo, com tudo gravado no banco.
@@ -46,7 +48,7 @@ Implementado, mas nunca testado no app real:
 - Sem atualização automática: o app só muda quando o instalador de uma versão nova roda. O `.exe` e o instalador não são assinados: o Windows avisa na primeira execução.
 - A pasta dos dados (`%LOCALAPPDATA%\BetterNotepad`) fica depois de desinstalar.
 
-- No tema escuro, avisos e diálogos (abrir, fonte, imprimir, ir para linha) continuam claros.
+- **Diálogos no tema escuro:** o "Exemplo" do diálogo de fonte continua claro; rótulos desabilitados (como "Origem:" em Configurar página) aparecem em relevo; opções e caixas de seleção têm o desenho clássico, sem tema. O contador da busca não se atualiza sozinho quando o texto muda; só na próxima busca.
 - Mudanças no disco só são notadas na aba ativa, e nunca em pastas de rede (nesse caso, o aviso vem ao salvar).
 - Uma aba inativa cujo arquivo foi excluído só vira rascunho quando for ativada.
 - O histórico de desfazer se perde ao fechar a aba ou o app; o texto volta, os passos não.
@@ -72,7 +74,6 @@ Implementado, mas nunca testado no app real:
   - Em janelas estreitas, os botões da direita ficam escondidos atrás do "Visualizar".
 - **Grupos de abas:**
   - Não há atalhos de teclado para eles (decisão do usuário).
-  - O diálogo de nome fica claro no tema escuro, como os outros.
   - A única aba de um grupo não sai dele por arrasto, só pelo menu.
   - O contorno arredondado é desenhado por GDI, sem suavização.
 - **Imagens no texto:**
@@ -96,9 +97,6 @@ Implementado, mas nunca testado no app real:
 - Atalho global para uma nota rápida.
 
 **Interface**
-- Diálogos no tema escuro.
-- Contador de ocorrências na barra de busca.
-- Números de linha (o Scintilla já tem).
 - Busca dentro da visão formatada do Markdown, e imagens nela.
 - Arquivos `.rtf` com texto rico de verdade (negrito, tamanho, fonte, cor, alinhamento), com a mesma barra. Discutido com o usuário em dezembro de 2026; ficou para depois.
 - Emojis coloridos, com DirectWrite; medir o custo antes.

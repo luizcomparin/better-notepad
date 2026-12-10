@@ -1,6 +1,6 @@
 //! Diálogos pequenos de um campo só, montados na memória: o de ir para linha e o que pede um texto.
 
-use super::{send, wide, Ui};
+use super::{send, theme, wide, Ui};
 use std::cell::RefCell;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::*;
@@ -22,7 +22,9 @@ thread_local! {
 pub unsafe fn ask_text(ui: Ui, title: &str, label: &str, initial: &str) -> Option<String> {
     ASK.set(initial.to_owned());
     let template = template(title, label, ES_AUTOHSCROLL as u32, "OK");
-    let result = DialogBoxIndirectParamW(null_mut(), template.as_ptr().cast(), ui.main, Some(ask_proc), 0);
+    let result = theme::dark_dialogs(false, || {
+        DialogBoxIndirectParamW(null_mut(), template.as_ptr().cast(), ui.main, Some(ask_proc), 0)
+    });
     (result == 1).then(|| ASK.with_borrow(|text| text.trim().to_owned()))
 }
 

@@ -3,7 +3,7 @@
 use super::editor::Font;
 use super::theme::{self, Theme};
 use super::{explorer, sidebar, tabs};
-use super::{wide, Ui, FONT, WRAPPED, ZOOM};
+use super::{wide, Ui, FONT, NUMBERED, WRAPPED, ZOOM};
 use crate::store::{Arrangement, SavedGroup, SavedTab, Store};
 use std::cell::{Cell, RefCell};
 use std::ffi::{OsStr, OsString};
@@ -323,6 +323,8 @@ pub fn load_settings() {
         ZOOM.set(i32::clamp(zoom, 10, 500));
     }
     WRAPPED.set(get("wrap").as_deref() == Some("1"));
+    // Ligados por padrão.
+    NUMBERED.set(get("line_numbers").as_deref() != Some("0"));
     if let Some(&theme) = get("theme").and_then(|v| v.parse().ok()).and_then(|i: usize| Theme::ALL.get(i)) {
         theme::set(theme);
     }
@@ -374,6 +376,7 @@ pub fn save_update_check(at: u64, latest: &str) {
 pub fn save_settings() {
     set("zoom", &ZOOM.get().to_string());
     set("wrap", if WRAPPED.get() { "1" } else { "0" });
+    set("line_numbers", if NUMBERED.get() { "1" } else { "0" });
     let theme = Theme::ALL.iter().position(|&t| t == theme::current()).unwrap_or(0);
     set("theme", &theme.to_string());
     set("font", &format_font(&FONT.get()));

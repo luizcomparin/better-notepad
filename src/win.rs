@@ -105,6 +105,7 @@ const ZOOM_OUT: u16 = 401;
 const ZOOM_RESET: u16 = 402;
 const PREVIEW: u16 = 403;
 const SIDEBAR: u16 = 404;
+const LINE_NUMBERS: u16 = 405;
 const THEME: u16 = 410; // + índice em Theme::ALL
 // Formatação do Markdown, de MD_BOLD a MD_RULE.
 const MD_BOLD: u16 = 500;
@@ -164,6 +165,8 @@ impl Ui {
 thread_local! {
     static UI: Cell<Option<Ui>> = const { Cell::new(None) };
     static WRAPPED: Cell<bool> = const { Cell::new(false) };
+    /// Números de linha à esquerda do texto.
+    static NUMBERED: Cell<bool> = const { Cell::new(true) };
     static FONT: Cell<Font> = Cell::new(Font::default());
     static ZOOM: Cell<i32> = const { Cell::new(100) };
     static WHEEL: Cell<i32> = const { Cell::new(0) };
@@ -408,6 +411,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_TEXT_CHANGED => {
             CHANGED.set(false);
+            // A última linha pode ter ganhado um dígito.
+            editor::set_line_numbers(ui.edit(), NUMBERED.get());
             tabs::touch(ui);
         }
         WM_TIMER if wparam == STATUS_TIMER => {
@@ -617,6 +622,13 @@ unsafe fn command(ui: Ui, id: u16) {
         ZOOM_IN => set_zoom(ui, ZOOM.get() + 10),
         ZOOM_OUT => set_zoom(ui, ZOOM.get() - 10),
         ZOOM_RESET => set_zoom(ui, 100),
+        LINE_NUMBERS => {
+            let on = !NUMBERED.get();
+            NUMBERED.set(on);
+            for edit in tabs::edits() {
+                editor::set_line_numbers(edit, on);
+            }
+        }
         WRAP => {
             let wrap = !WRAPPED.get();
             WRAPPED.set(wrap);
@@ -894,7 +906,7 @@ unsafe fn choose_font(ui: Ui) {
     dialog.hwndOwner = ui.main;
     dialog.lpLogFont = &mut font.log;
     dialog.Flags = CF_SCREENFONTS | CF_INITTOLOGFONTSTRUCT | CF_NOVERTFONTS | CF_FORCEFONTEXIST;
-    if ChooseFontW(&mut dialog) != 0 {
+    if theme::dark_dialogs(false, || ChooseFontW(&mut dialog)) != 0 {
         font.decipoints = dialog.iPointSize;
         FONT.set(font);
         for edit in tabs::edits() {
@@ -904,6 +916,8 @@ unsafe fn choose_font(ui: Ui) {
 }
 
 unsafe fn update_title(ui: Ui) {
+    // Outra aba, ou um arquivo aberto: a margem precisa caber a última linha.
+    editor::set_line_numbers(ui.edit(), NUMBERED.get());
     let mark = if editor::is_modified(ui.edit()) { "*" } else { "" };
     SetWindowTextW(ui.main, wide(&format!("{mark}{} - {APP_NAME}", tabs::with(|tab| tab.name()))).as_ptr());
     InvalidateRect(ui.main, null(), 0);
@@ -1105,6 +1119,7 @@ unsafe fn create_menu() -> (HMENU, HMENU, HMENU) {
     item(zoom, ZOOM_RESET, "Restaurar &padrão\tCtrl+0");
     item(view, PREVIEW, "Visão &formatada (Markdown)\tCtrl+Shift+V");
     item(view, SIDEBAR, "Barra &lateral\tCtrl+Shift+B");
+    item(view, LINE_NUMBERS, "&Números de linha");
     let themes = popup(view, "&Tema");
     for (id, theme) in (THEME..).zip(Theme::ALL) {
         item(themes, id, theme.label());
@@ -1166,6 +1181,7 @@ unsafe fn update_menu(ui: Ui, menu: HMENU) {
     check(SIDEBAR, sidebar::is_shown());
     check(UPDATE_CHECK, session::update_check_enabled());
     check(WRAP, WRAPPED.get());
+    check(LINE_NUMBERS, NUMBERED.get());
     for (id, theme) in (THEME..).zip(Theme::ALL) {
         check(id, theme == theme::current());
     }
@@ -1243,7 +1259,7 @@ fn report_panics() {
 }
 
 unsafe fn message(owner: HWND, text: &str, flags: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
-    MessageBoxW(owner, wide(text).as_ptr(), wide(APP_NAME).as_ptr(), flags)
+    theme::dark_dialogs(true, || MessageBoxW(owner, wide(text).as_ptr(), wide(APP_NAME).as_ptr(), flags))
 }
 
 unsafe fn date_time() -> String {

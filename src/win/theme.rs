@@ -2,7 +2,7 @@
 //! apps Win32; usamos as mesmas mensagens e funções internas que o Notepad++ usa.
 
 use super::editor::{self, EditorColors};
-use super::{highlight, preview, sidebar, tabs, toolbar, Ui, FONT, ZOOM};
+use super::{highlight, preview, sidebar, tabs, toolbar, Ui, FONT, NUMBERED, ZOOM};
 use crate::markdown::Palette;
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -13,9 +13,11 @@ use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::Controls::*;
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -213,9 +215,273 @@ pub unsafe fn style_text(edit: HWND) {
     let Colors { background, text, .. } = colors();
     let (selection, selection_text) =
         if DARK.get() { (0x784F26, text) } else { (GetSysColor(COLOR_HIGHLIGHT), GetSysColor(COLOR_HIGHLIGHTTEXT)) };
-    editor::set_style(edit, &FONT.get(), ZOOM.get(), &EditorColors { background, text, selection, selection_text });
+    let line_number = if DARK.get() { 0x858585 } else { 0x999999 };
+    let colors = EditorColors { background, text, selection, selection_text, line_number };
+    editor::set_style(edit, &FONT.get(), ZOOM.get(), &colors);
+    // A largura da margem depende da fonte e do zoom.
+    editor::set_line_numbers(edit, NUMBERED.get());
     let code_back = if DARK.get() { 0x2A2A2A } else { 0xF5F5F5 };
     highlight::define_styles(edit, DARK.get(), background, code_back);
+}
+
+// ---------- Diálogos escuros ----------
+//
+// Os diálogos clássicos do Windows (mensagens, fonte, configurar página e os nossos, montados em
+// `prompt`) não têm tema escuro. Enquanto um deles está aberto, um gancho WH_CBT da thread pega a
+// ativação de cada diálogo (#32770) e o escurece: barra de título, tema dos controles e uma
+// subclasse que pinta fundo, rótulos e campos. O gancho só existe durante `dark_dialogs`, para não
+// custar nada no resto do tempo. Abrir e salvar (IFileDialog) já saem escuros com o modo do app.
+
+const DIALOG_BACK: COLORREF = 0x202020;
+const DIALOG_FOOTER: COLORREF = 0x2B2B2B;
+const DIALOG_FIELD: COLORREF = 0x2D2D2D;
+const DIALOG_SELECTION: COLORREF = 0x784F26;
+const DARKENED: windows_sys::core::PCWSTR = w!("BetterNotepadDark");
+
+thread_local! {
+    static HOOK: Cell<HHOOK> = const { Cell::new(null_mut()) };
+    static DEPTH: Cell<u32> = const { Cell::new(0) };
+    /// O próximo diálogo ativado é uma MessageBox, que pinta a faixa dos botões por conta própria.
+    static NEXT_IS_MESSAGE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Roda `open`, que abre um diálogo modal, com ele (e os que ele abrir) no tema escuro, se o
+/// tema escuro estiver ativo. `message` diz se é uma MessageBox.
+pub unsafe fn dark_dialogs<T>(message: bool, open: impl FnOnce() -> T) -> T {
+    if !DARK.get() {
+        return open();
+    }
+    if DEPTH.get() == 0 {
+        HOOK.set(SetWindowsHookExW(WH_CBT, Some(dialog_hook), null_mut(), GetCurrentThreadId()));
+    }
+    DEPTH.set(DEPTH.get() + 1);
+    NEXT_IS_MESSAGE.set(message);
+    let result = open();
+    DEPTH.set(DEPTH.get() - 1);
+    if DEPTH.get() == 0 {
+        UnhookWindowsHookEx(HOOK.replace(null_mut()));
+    }
+    result
+}
+
+unsafe fn class_of(hwnd: HWND) -> String {
+    let mut name = [0u16; 32];
+    let len = GetClassNameW(hwnd, name.as_mut_ptr(), name.len() as i32);
+    String::from_utf16_lossy(&name[..len.max(0) as usize])
+}
+
+unsafe extern "system" fn dialog_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let dialog = wparam as HWND;
+    if code == HCBT_ACTIVATE as i32 && GetPropW(dialog, DARKENED).is_null() && class_of(dialog) == "#32770" {
+        SetPropW(dialog, DARKENED, 1 as HANDLE);
+        darken_dialog(dialog, NEXT_IS_MESSAGE.replace(false));
+    }
+    CallNextHookEx(null_mut(), code, wparam, lparam)
+}
+
+unsafe fn allow_dark(hwnd: HWND) {
+    if let Some(allow_dark_mode_for_window) = uxtheme(133) {
+        let f: unsafe extern "system" fn(HWND, u8) -> u8 = transmute(allow_dark_mode_for_window);
+        f(hwnd, 1);
+    }
+}
+
+unsafe fn darken_dialog(dialog: HWND, message: bool) {
+    let value = 1i32;
+    DwmSetWindowAttribute(dialog, DWMWA_USE_IMMERSIVE_DARK_MODE as u32, (&raw const value).cast(), 4);
+    allow_dark(dialog);
+    EnumChildWindows(dialog, Some(darken_control), 0);
+    SetWindowSubclass(dialog, Some(dialog_proc), 1, message as usize);
+    RedrawWindow(dialog, null_mut(), null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+}
+
+unsafe extern "system" fn darken_control(control: HWND, _: LPARAM) -> windows_sys::core::BOOL {
+    allow_dark(control);
+    match class_of(control).as_str() {
+        "Button" => {
+            let kind = GetWindowLongW(control, GWL_STYLE) as u32 & BS_TYPEMASK as u32;
+            if kind == BS_PUSHBUTTON as u32 || kind == BS_DEFPUSHBUTTON as u32 {
+                SetWindowTheme(control, w!("DarkMode_Explorer"), null_mut());
+            } else {
+                // Caixas de seleção, opções e molduras com tema desenham o texto escuro, ilegível;
+                // sem tema, usam a cor de WM_CTLCOLORSTATIC.
+                SetWindowTheme(control, w!(""), w!(""));
+                if kind == BS_GROUPBOX as u32 {
+                    // Sem tema, a moldura tem uma borda branca em relevo: desenhamos a nossa.
+                    SetWindowSubclass(control, Some(group_box_proc), 1, 0);
+                }
+            }
+        }
+        "Edit" | "ComboBox" => {
+            SetWindowTheme(control, w!("DarkMode_CFD"), null_mut());
+        }
+        "ListBox" | "ComboLBox" | "ScrollBar" => {
+            SetWindowTheme(control, w!("DarkMode_Explorer"), null_mut());
+        }
+        _ => {}
+    }
+    1
+}
+
+/// Moldura (group box) com uma linha discreta e o título por cima dela.
+unsafe extern "system" fn group_box_proc(
+    hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize,
+) -> LRESULT {
+    match msg {
+        WM_PAINT => {
+            let mut paint: PAINTSTRUCT = zeroed();
+            let dc = BeginPaint(hwnd, &mut paint);
+            let mut rect: RECT = zeroed();
+            GetClientRect(hwnd, &mut rect);
+            let old = SelectObject(dc, SendMessageW(hwnd, WM_GETFONT, 0, 0) as HGDIOBJ);
+            let mut size: SIZE = zeroed();
+            GetTextExtentPoint32W(dc, w!("Mg"), 2, &mut size);
+            // Só as quatro linhas: os controles de dentro são irmãos da moldura, e pintar o
+            // interior os apagaria.
+            let top = rect.top + size.cy / 2;
+            fill(dc, &RECT { bottom: top, ..rect }, DIALOG_BACK);
+            for line in [
+                RECT { top, bottom: top + 1, ..rect },
+                RECT { top: rect.bottom - 1, ..rect },
+                RECT { top, right: rect.left + 1, ..rect },
+                RECT { top, left: rect.right - 1, ..rect },
+            ] {
+                fill(dc, &line, DARK_COLORS.line);
+            }
+            let mut title = [0u16; 128];
+            let len = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32);
+            if len > 0 {
+                let mut text = RECT { left: rect.left + size.cy / 2, right: rect.right, top: rect.top, bottom: rect.top + size.cy };
+                SetBkColor(dc, DIALOG_BACK);
+                SetBkMode(dc, OPAQUE as i32);
+                SetTextColor(dc, DARK_COLORS.text);
+                DrawTextW(dc, title.as_ptr(), len, &mut text, DT_SINGLELINE | DT_HIDEPREFIX);
+            }
+            SelectObject(dc, old);
+            EndPaint(hwnd, &paint);
+            0
+        }
+        WM_NCDESTROY => {
+            RemoveWindowSubclass(hwnd, Some(group_box_proc), 1);
+            DefSubclassProc(hwnd, msg, wparam, lparam)
+        }
+        _ => DefSubclassProc(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe fn paint_colors(dc: HDC, background: COLORREF) -> LRESULT {
+    SetTextColor(dc, DARK_COLORS.text);
+    SetBkColor(dc, background);
+    SetDCBrushColor(dc, background);
+    GetStockObject(DC_BRUSH) as LRESULT
+}
+
+unsafe extern "system" fn dialog_proc(
+    dialog: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _: usize, message: usize,
+) -> LRESULT {
+    match msg {
+        WM_CTLCOLORDLG | WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => return paint_colors(wparam as HDC, DIALOG_BACK),
+        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => return paint_colors(wparam as HDC, DIALOG_FIELD),
+        WM_DRAWITEM => {
+            let item = &*(lparam as *const DRAWITEMSTRUCT);
+            if (item.CtlType == ODT_LISTBOX || item.CtlType == ODT_COMBOBOX) && draw_list_item(item) {
+                return 1;
+            }
+        }
+        WM_ERASEBKGND if message != 0 => return 1,
+        WM_PAINT if message != 0 => {
+            paint_message(dialog);
+            return 0;
+        }
+        WM_NCDESTROY => {
+            RemoveWindowSubclass(dialog, Some(dialog_proc), 1);
+            RemovePropW(dialog, DARKENED);
+        }
+        _ => {}
+    }
+    DefSubclassProc(dialog, msg, wparam, lparam)
+}
+
+/// Fundo da MessageBox, com a faixa dos botões um pouco mais clara, como a do Windows.
+unsafe fn paint_message(dialog: HWND) {
+    let mut paint: PAINTSTRUCT = zeroed();
+    let dc = BeginPaint(dialog, &mut paint);
+    let mut client: RECT = zeroed();
+    GetClientRect(dialog, &mut client);
+    fill(dc, &client, DIALOG_BACK);
+    // A faixa começa acima do botão mais alto, com a mesma folga que ele tem embaixo.
+    let mut top = client.bottom;
+    let mut child = GetWindow(dialog, GW_CHILD);
+    while !child.is_null() {
+        if class_of(child) == "Button" {
+            let mut rect: RECT = zeroed();
+            GetWindowRect(child, &mut rect);
+            MapWindowPoints(null_mut(), dialog, (&raw mut rect).cast(), 2);
+            top = top.min(rect.top - (client.bottom - rect.bottom));
+        }
+        child = GetWindow(child, GW_HWNDNEXT);
+    }
+    if top < client.bottom {
+        fill(dc, &RECT { top, ..client }, DIALOG_FOOTER);
+    }
+    EndPaint(dialog, &paint);
+}
+
+/// Item de uma lista desenhada pelo próprio diálogo (as do diálogo de fonte, que usam as cores
+/// claras do sistema). Só listas que guardam o texto; as outras ficam como o diálogo desenha.
+unsafe fn draw_list_item(item: &DRAWITEMSTRUCT) -> bool {
+    let combo = item.CtlType == ODT_COMBOBOX;
+    let style = GetWindowLongW(item.hwndItem, GWL_STYLE) as u32;
+    let has_strings = if combo { style & CBS_HASSTRINGS as u32 } else { style & LBS_HASSTRINGS as u32 };
+    if has_strings == 0 {
+        return false;
+    }
+    let selected = item.itemState & ODS_SELECTED != 0;
+    fill(item.hDC, &item.rcItem, if selected { DIALOG_SELECTION } else { DIALOG_FIELD });
+    if item.itemID == u32::MAX {
+        return true;
+    }
+    let (len_msg, text_msg) = if combo { (CB_GETLBTEXTLEN, CB_GETLBTEXT) } else { (LB_GETTEXTLEN, LB_GETTEXT) };
+    let len = SendMessageW(item.hwndItem, len_msg, item.itemID as usize, 0);
+    if len < 0 {
+        return true;
+    }
+    let mut text = vec![0u16; len as usize + 1];
+    SendMessageW(item.hwndItem, text_msg, item.itemID as usize, text.as_mut_ptr() as LPARAM);
+    // A lista de fontes mostra cada nome na própria fonte, como o diálogo faz.
+    let mut font = null_mut();
+    const FONT_NAMES: i32 = 0x470; // cmb1 do diálogo de fonte
+    if GetDlgCtrlID(item.hwndItem) == FONT_NAMES {
+        let mut log: LOGFONTW = zeroed();
+        let base = SendMessageW(item.hwndItem, WM_GETFONT, 0, 0) as HGDIOBJ;
+        GetObjectW(base, size_of::<LOGFONTW>() as i32, (&raw mut log).cast());
+        let face = len as usize;
+        log.lfFaceName = [0; 32];
+        log.lfFaceName[..face.min(31)].copy_from_slice(&text[..face.min(31)]);
+        font = CreateFontIndirectW(&log);
+    }
+    let mut old = if font.is_null() { null_mut() } else { SelectObject(item.hDC, font) };
+    // Uma fonte sem as letras do próprio nome (de símbolos, por exemplo) fica na fonte normal.
+    let mut glyphs = vec![0u16; len as usize];
+    let missing = |glyphs: &[u16]| glyphs.contains(&0xFFFF);
+    if !font.is_null()
+        && (GetGlyphIndicesW(item.hDC, text.as_ptr(), len as i32, glyphs.as_mut_ptr(), GGI_MARK_NONEXISTING_GLYPHS)
+            == GDI_ERROR as u32
+            || missing(&glyphs))
+    {
+        SelectObject(item.hDC, old);
+        DeleteObject(font);
+        (font, old) = (null_mut(), null_mut());
+    }
+    SetBkMode(item.hDC, TRANSPARENT as i32);
+    SetTextColor(item.hDC, DARK_COLORS.text);
+    let mut rect = RECT { left: item.rcItem.left + 3, ..item.rcItem };
+    DrawTextW(item.hDC, text.as_ptr(), -1, &mut rect, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+    if !font.is_null() {
+        SelectObject(item.hDC, old);
+        DeleteObject(font);
+    }
+    true
 }
 
 // ---------- Barra de menus escura ----------

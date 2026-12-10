@@ -1,7 +1,7 @@
 //! Impressão: nome do arquivo no topo e número da página no rodapé, como no Bloco de Notas.
 
 use super::editor::{self, EditorColors, Font};
-use super::{message, send, tabs, wide, Ui, FONT};
+use super::{message, send, tabs, theme, wide, Ui, FONT};
 use crate::scintilla::{RangeToFormat, SCI_FORMATRANGEFULL, SCI_SETPRINTWRAPMODE, SC_WRAP_WORD};
 use std::cell::Cell;
 use std::mem::{size_of, zeroed};
@@ -40,7 +40,7 @@ pub unsafe fn page_setup(ui: Ui) {
         rtMargin: setup.margins,
         ..zeroed()
     };
-    if PageSetupDlgW(&mut dialog) != 0 {
+    if theme::dark_dialogs(false, || PageSetupDlgW(&mut dialog)) != 0 {
         SETUP.set(Setup { devmode: dialog.hDevMode, devnames: dialog.hDevNames, margins: dialog.rtMargin });
     }
 }
@@ -59,7 +59,7 @@ pub unsafe fn print(ui: Ui) {
     dialog.nMinPage = 1;
     dialog.nMaxPage = u16::MAX;
     dialog.nCopies = 1;
-    if PrintDlgW(&mut dialog) == 0 {
+    if theme::dark_dialogs(false, || PrintDlgW(&mut dialog)) == 0 {
         return;
     }
     SETUP.set(Setup { devmode: dialog.hDevMode, devnames: dialog.hDevNames, ..setup });

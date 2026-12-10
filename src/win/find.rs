@@ -32,6 +32,8 @@ const FIRST_ROW: [(u16, &str, i32); 4] =
     [(PREVIOUS, "↑", 30), (NEXT, "↓", 30), (MATCH_CASE, "Aa", 34), (WHOLE_WORD, "Palavra", 62)];
 const SECOND_ROW: [(u16, &str, i32); 2] = [(REPLACE, "Substituir", 78), (REPLACE_ALL, "Substituir tudo", 106)];
 const ROW: i32 = 36;
+/// O contador para aqui, para não pesar em arquivos enormes.
+const MAX_COUNT: usize = 10_000;
 // De winuser.h; o windows-sys só as tem junto com serviços do sistema.
 const SS_LEFTNOWORDWRAP: u32 = 0xC;
 const SS_CENTERIMAGE: u32 = 0x200;
@@ -207,7 +209,16 @@ unsafe fn run(ui: Ui, action: Action) {
         Action::Typed => query.select_current(ui.edit()),
         _ => query.select_next(ui.edit(), action != Action::Previous),
     };
-    show_result(if found { "" } else { "Nenhum resultado" });
+    if !found {
+        show_result("Nenhum resultado");
+        return;
+    }
+    let (total, current) = query.count(ui.edit(), MAX_COUNT);
+    let total = if total == MAX_COUNT { format!("mais de {MAX_COUNT}") } else { total.to_string() };
+    show_result(&match current {
+        Some(current) => format!("{current} de {total}"),
+        None => total,
+    });
 }
 
 /// F3 e Shift+F3: repete a última busca, mesmo com a barra fechada.
