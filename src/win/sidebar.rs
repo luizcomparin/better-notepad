@@ -57,8 +57,10 @@ enum Row {
 /// Linha sendo arrastada para mudar de lugar.
 #[derive(Clone, Copy)]
 struct Drag {
-    /// Índice em `rows()` da linha arrastada.
+    /// Índice da linha arrastada: em `rows()` ou, com `entry`, em `explorer::lines()`.
     row: usize,
+    /// Arquivo arrastado da árvore da pasta.
+    entry: bool,
     /// y do mouse ao apertar e agora.
     start: i32,
     y: i32,
@@ -265,21 +267,22 @@ struct Slot {
     onto: Option<usize>,
 }
 
-/// Os lugares em que a linha `dragged` pode cair. Grupos só trocam de lugar com grupos. Abas e
-/// arquivos vão para qualquer grupo aberto ou para os arquivos (as abas sem arquivo, não).
-fn slots(rows: &[Row], dragged: usize) -> Vec<Slot> {
+/// Os lugares em que a linha `dragged` pode cair (`None`: um arquivo vindo da árvore da pasta).
+/// Grupos só trocam de lugar com grupos. Abas e arquivos vão para qualquer grupo aberto ou para os
+/// arquivos (as abas sem arquivo, não).
+fn slots(rows: &[Row], dragged: Option<usize>) -> Vec<Slot> {
     let slot = |quarter, target| Slot { quarter, target, indent: false, onto: None };
     let first_file = rows.iter().position(|r| matches!(r, Row::File(_))).unwrap_or(rows.len());
     let mut slots = Vec::new();
-    match &rows[dragged] {
-        Row::Group { .. } | Row::Closed { .. } => {
+    match dragged.map(|i| &rows[i]) {
+        Some(Row::Group { .. } | Row::Closed { .. }) => {
             let starts = rows.iter().enumerate().filter(|(_, r)| matches!(r, Row::Group { .. } | Row::Closed { .. }));
             for (k, (start, _)) in starts.enumerate() {
                 slots.push(slot(4 * start as i32, Target::GroupAt(k)));
             }
             slots.push(slot(4 * first_file as i32, Target::GroupAt(slots.len())));
         }
-        Row::GroupTab { .. } | Row::File(_) => {
+        _ => {
             for (i, row) in rows.iter().enumerate() {
                 let Row::Group { id, listed, count, .. } = *row else {
                     continue;
@@ -295,7 +298,7 @@ fn slots(rows: &[Row], dragged: usize) -> Vec<Slot> {
                     slots.push(Slot { onto: Some(i), ..slot(4 * i as i32 + 2, Target::InGroup { group: id, at: count }) });
                 }
             }
-            let has_path = !matches!(&rows[dragged], Row::GroupTab { path: None, .. });
+            let has_path = !matches!(dragged.map(|i| &rows[i]), Some(Row::GroupTab { path: None, .. }));
             if has_path {
                 let files = rows.len() - first_file;
                 for k in 0..=files {
@@ -313,10 +316,14 @@ fn nearest(slots: &[Slot], quarter: i32) -> Option<Slot> {
     slots.iter().copied().min_by_key(|s| (s.quarter - quarter).abs())
 }
 
-/// Lugar sob o mouse para a linha arrastada.
+/// Lugar sob o mouse para a linha arrastada. Sobre a seção da pasta, nenhum: soltar ali cancela.
 fn drop_slot(ui: Ui, rows: &[Row], drag: Drag) -> Option<Slot> {
-    let y = drag.y + SCROLL.get() - header_height(ui);
-    nearest(&slots(rows, drag.row), y * 4 / row_height(ui).max(1))
+    let y = drag.y + SCROLL.get();
+    if y >= folder_top(ui, rows) {
+        return None;
+    }
+    let dragged = (!drag.entry).then_some(drag.row);
+    nearest(&slots(rows, dragged), (y - header_height(ui)) * 4 / row_height(ui).max(1))
 }
 
 /// Solta a linha arrastada. A aba levada do grupo para os arquivos sai do grupo, a não ser com
@@ -327,6 +334,21 @@ unsafe fn drop_row(ui: Ui, drag: Drag, copy: bool) {
         return;
     };
     let before = |from: usize, slot: usize| if slot > from { slot - 1 } else { slot };
+    if drag.entry {
+        let Some(line) = explorer::lines().into_iter().nth(drag.row) else {
+            return;
+        };
+        match slot.target {
+            Target::Files(k) => {
+                session::set_favorite_at(&line.entry.path, k);
+                reload();
+                InvalidateRect(ui.main, null(), 0);
+            }
+            Target::InGroup { group, at } => open_in_group(ui, &line.entry.path, group, at),
+            Target::GroupAt(_) => {}
+        }
+        return;
+    }
     match (&rows[drag.row], slot.target) {
         (Row::Group { .. } | Row::Closed { .. }, Target::GroupAt(k)) => {
             #[derive(Clone, Copy)]
@@ -386,24 +408,28 @@ unsafe fn drop_row(ui: Ui, drag: Drag, copy: bool) {
             }
         }
         (&Row::File(file), Target::InGroup { group, at }) => {
-            let Some(path) = path_of(file) else {
-                return;
-            };
-            if !path.to_string_lossy().starts_with("\\\\") && !path.exists() {
-                message(ui.main, &format!("O arquivo {} não foi encontrado.", path.display()), MB_ICONINFORMATION);
-                return;
-            }
-            tabs::open_path(ui, &path);
-            if !tabs::with(|tab| tab.path.as_deref().is_some_and(|p| session::same_path(p, &path))) {
-                return;
-            }
             // O arquivo continua favorito: a aba aparece no grupo e entre os arquivos (pedido do usuário).
-            tabs::move_to_group(ui, tabs::active_id(), Some(group), at);
-            reload();
-            InvalidateRect(ui.main, null(), 0);
+            if let Some(path) = path_of(file) {
+                open_in_group(ui, &path, group, at);
+            }
         }
         _ => {}
     }
+}
+
+/// Abre o arquivo numa aba e o leva para o grupo, na posição `at` da barra lateral.
+unsafe fn open_in_group(ui: Ui, path: &Path, group: i64, at: usize) {
+    if !path.to_string_lossy().starts_with("\\\\") && !path.exists() {
+        message(ui.main, &format!("O arquivo {} não foi encontrado.", path.display()), MB_ICONINFORMATION);
+        return;
+    }
+    tabs::open_path(ui, path);
+    if !tabs::with(|tab| tab.path.as_deref().is_some_and(|p| session::same_path(p, path))) {
+        return;
+    }
+    tabs::move_to_group(ui, tabs::active_id(), Some(group), at);
+    reload();
+    InvalidateRect(ui.main, null(), 0);
 }
 
 /// Parte da barra no ponto (coordenadas da barra).
@@ -556,7 +582,13 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                 RESIZING.set(Some((x, WIDTH.get())));
             }
             if let Some(Spot::Row(row)) = spot {
-                DRAG.set(Some(Drag { row, start: y, y, moving: false }));
+                DRAG.set(Some(Drag { row, entry: false, start: y, y, moving: false }));
+            }
+            // Arquivos da árvore podem ser levados para os favoritos; pastas, não.
+            if let Some(Spot::Entry(row)) = spot {
+                if explorer::lines().get(row).is_some_and(|l| !l.entry.dir) {
+                    DRAG.set(Some(Drag { row, entry: true, start: y, y, moving: false }));
+                }
             }
             PRESSED.set(spot);
             SetCapture(hwnd);
@@ -836,7 +868,7 @@ unsafe fn paint(ui: Ui, hwnd: HWND, dc: HDC) {
         let background = |rect: &RECT, index: usize, current: bool| {
             if current {
                 theme::fill(memory, rect, colors.background);
-            } else if hot == Some(Spot::Row(index)) || DRAG.get().is_some_and(|d| d.moving && d.row == index) {
+            } else if hot == Some(Spot::Row(index)) || DRAG.get().is_some_and(|d| d.moving && !d.entry && d.row == index) {
                 theme::fill(memory, rect, colors.line);
             }
         };
@@ -967,7 +999,7 @@ unsafe fn paint(ui: Ui, hwnd: HWND, dc: HDC) {
                 let current = !item.entry.dir && active.as_deref().is_some_and(|p| session::same_path(p, &item.entry.path));
                 if current {
                     theme::fill(memory, &rect, colors.background);
-                } else if hot == Some(Spot::Entry(index)) {
+                } else if hot == Some(Spot::Entry(index)) || DRAG.get().is_some_and(|d| d.moving && d.entry && d.row == index) {
                     theme::fill(memory, &rect, colors.line);
                 }
                 let left = padding / 2 + item.depth as i32 * scale(ui, 12);
@@ -1048,14 +1080,14 @@ mod tests {
         let rows = sample();
         let expected =
             [(0, Target::GroupAt(0)), (12, Target::GroupAt(1)), (16, Target::GroupAt(2)), (20, Target::GroupAt(3))];
-        assert_eq!(targets(&slots(&rows, 0)), expected);
-        assert_eq!(targets(&slots(&rows, 3)), expected);
+        assert_eq!(targets(&slots(&rows, Some(0))), expected);
+        assert_eq!(targets(&slots(&rows, Some(3))), expected);
     }
 
     #[test]
     fn files_and_tabs_go_into_groups_or_among_the_files() {
         let rows = sample();
-        let slots = slots(&rows, 5);
+        let slots = slots(&rows, Some(5));
         let expected = [
             (4, Target::InGroup { group: 1, at: 0 }),
             (8, Target::InGroup { group: 1, at: 1 }),
@@ -1074,9 +1106,15 @@ mod tests {
     }
 
     #[test]
+    fn files_from_the_folder_go_where_favorite_files_go() {
+        let rows = sample();
+        assert_eq!(targets(&slots(&rows, None)), targets(&slots(&rows, Some(5))));
+    }
+
+    #[test]
     fn tabs_without_a_file_cannot_become_favorite_files() {
         let rows = sample();
-        assert!(slots(&rows, 2).iter().all(|s| !matches!(s.target, Target::Files(_))));
-        assert!(slots(&rows, 1).iter().any(|s| matches!(s.target, Target::Files(_))));
+        assert!(slots(&rows, Some(2)).iter().all(|s| !matches!(s.target, Target::Files(_))));
+        assert!(slots(&rows, Some(1)).iter().any(|s| matches!(s.target, Target::Files(_))));
     }
 }

@@ -78,7 +78,7 @@ O estado da interface fica em `thread_local!`, perto de quem o usa. `Ui` é uma 
 - Clique numa pasta abre ou fecha; num arquivo, abre numa aba (ou vai para a que já o mostra), e a linha da aba ativa fica destacada. Clique no título recolhe a seção. Botão direito: no título, abrir outra pasta, abrir no Explorador, atualizar e fechar a pasta; numa pasta, mostrar só ela (vira a raiz) ou abrir no Explorador; num arquivo, abrir, abrir a pasta dele e adicionar ou remover dos favoritos.
 - **Leitura sob demanda:** só as pastas abertas são lidas, na primeira vez que aparecem, e o resultado fica guardado (`explorer::lines` monta a árvore a cada desenho a partir dessa cópia). A cópia é esquecida ao voltar para a janela (`WM_ACTIVATEAPP`), ao abrir uma pasta e em Atualizar. Numa pasta de rede, voltar para a janela não relê, para não congelar.
 - Pasta raiz, seção recolhida e pastas abertas ficam nas configurações (`folder`, `folder_collapsed`, `folder_open`, uma pasta por linha), comuns a todas as janelas e gravadas ao fechar, como as outras da barra lateral.
-- As duas seções rolam juntas. O arrasto da barra lateral vale só para os favoritos.
+- As duas seções rolam juntas. **Arrastar um arquivo da árvore** para os favoritos usa os mesmos lugares de um arquivo favorito (`slots` com `None`): solto entre os arquivos, vira favorito naquela posição (ou muda de lugar, se já era); solto num grupo, abre numa aba dentro dele, sem virar favorito. Pastas não se arrastam. Soltar sobre a seção da pasta cancela qualquer arrasto.
 
 **Barra de abas**
 - A roda do mouse só rola a barra, sem trocar de aba (pedido do usuário). A ativa pode sair de vista; trocar de aba ou redimensionar a janela a traz de volta.
