@@ -12,6 +12,7 @@ mod preview;
 mod print;
 mod prompt;
 mod session;
+mod explorer;
 mod sidebar;
 mod tabs;
 mod theme;
@@ -64,6 +65,7 @@ const CLEAR_RECENT: u16 = 113;
 const NEW_MARKDOWN: u16 = 114;
 const OPEN_FOLDER: u16 = 115;
 const FAVORITE: u16 = 116;
+const BROWSE_FOLDER: u16 = 117;
 const RECENT: u16 = 120; // + índice em session::recent()
 const UNDO: u16 = 200;
 const REDO: u16 = 201;
@@ -394,6 +396,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_ACTIVATEAPP if wparam != 0 => {
             // Outra janela pode ter mudado os favoritos.
             sidebar::reload();
+            // E outro programa, os arquivos das pastas mostradas na barra lateral.
+            explorer::forget_local();
             InvalidateRect(ui.main, null(), 0);
             tabs::check_disk(ui, false);
         }
@@ -487,6 +491,7 @@ unsafe fn command(ui: Ui, id: u16) {
         OPEN_FOLDER => pathbar::open_folder(ui),
         FAVORITE => sidebar::toggle_active(ui),
         SIDEBAR => sidebar::toggle(ui),
+        BROWSE_FOLDER => explorer::choose(ui),
         CLEAR_RECENT => session::clear_recent(),
         RECENT..UNDO => open_recent(ui, (id - RECENT) as usize),
         NEXT_TAB => tabs::cycle(ui, true),
@@ -964,6 +969,7 @@ unsafe fn create_menu() -> (HMENU, HMENU, HMENU) {
     item(file, NEW_MARKDOWN, "Novo arquivo .&md");
     item(file, NEW_WINDOW, "Nova &janela\tCtrl+Shift+N");
     item(file, OPEN, "&Abrir...\tCtrl+O");
+    item(file, BROWSE_FOLDER, "Abrir pas&ta na barra lateral...");
     let recent = popup(file, "Abrir r&ecente");
     item(file, RELOAD, "Recarregar do &disco");
     item(file, OPEN_FOLDER, "Abrir &pasta do arquivo");

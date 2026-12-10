@@ -1,6 +1,6 @@
 # Better Notepad
 
-Substituto leve do Bloco de Notas para Windows 11, com abas (que podem ser agrupadas) e rascunhos que voltam ao reabrir, atalhos de edição do VS Code, Markdown com visão formatada, imagens no texto (arrastadas ou coladas, mostradas como um selo que abre a imagem) e barra lateral com os arquivos favoritos. Feito em Rust, com interface nativa e SQLite embutido.
+Substituto leve do Bloco de Notas para Windows 11, com abas (que podem ser agrupadas) e rascunhos que voltam ao reabrir, atalhos de edição do VS Code, Markdown com visão formatada, imagens no texto (arrastadas ou coladas, mostradas como um selo que abre a imagem) e barra lateral com os arquivos favoritos e um navegador de pastas. Feito em Rust, com interface nativa e SQLite embutido.
 
 Para instalar, ou atualizar depois de mudar o código (compila e copia para `%LOCALAPPDATA%\Programs\BetterNotepad`, cria o atalho no Menu Iniciar e registra o app no "Abrir com"):
 

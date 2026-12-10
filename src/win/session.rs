@@ -2,7 +2,7 @@
 
 use super::editor::Font;
 use super::theme::{self, Theme};
-use super::{sidebar, tabs};
+use super::{explorer, sidebar, tabs};
 use super::{wide, Ui, FONT, WRAPPED, ZOOM};
 use crate::store::{Arrangement, SavedGroup, SavedTab, Store};
 use std::cell::{Cell, RefCell};
@@ -331,6 +331,7 @@ pub fn load_settings() {
     }
     let flag = |key| get(key).map(|v| v == "1");
     sidebar::load_settings(flag("sidebar"), get("sidebar_width").and_then(|v| v.parse().ok()), flag("favorites_collapsed"));
+    explorer::load_settings(get("folder"), flag("folder_collapsed"), get("folder_open"));
 }
 
 pub fn save_settings() {
@@ -343,6 +344,10 @@ pub fn save_settings() {
     set("sidebar", if shown { "1" } else { "0" });
     set("sidebar_width", &width.to_string());
     set("favorites_collapsed", if collapsed { "1" } else { "0" });
+    let (folder, collapsed, open) = explorer::settings();
+    set("folder", &folder);
+    set("folder_collapsed", if collapsed { "1" } else { "0" });
+    set("folder_open", &open);
 }
 
 fn format_font(font: &Font) -> String {

@@ -12,7 +12,7 @@ main.rs → win::run
             │    ├─────── preview (um RichEdit por janela) ── markdown
             │    └─────── document (arquivos)
             ├─ image (imagens no texto) ── images, picture (GDI+), viewer (visualizador e miniatura)
-            ├─ sidebar (barra lateral, favoritos)
+            ├─ sidebar (barra lateral, favoritos) ── explorer (navegador de pastas)
             └─ pathbar (caminho), toolbar (barra do Markdown) ── markup, find, goto, prompt, drop, print, theme
 ```
 
@@ -71,6 +71,14 @@ O estado da interface fica em `thread_local!`, perto de quem o usa. `Ui` é uma 
   - **Entre blocos, o item muda de lugar:** a aba levada a outro grupo entra nele (`tabs::move_to_group`); levada aos arquivos, vira favorita na posição solta e sai do grupo; o arquivo levado a um grupo abre numa aba dentro dele e continua favorito (pedido do usuário), aparecendo nos dois lugares. Com Ctrl, a aba levada aos arquivos fica também no grupo. Aba sem arquivo não vai para os arquivos.
 - As linhas da seção são montadas a cada desenho e clique (`sidebar::rows`), a partir dos favoritos e de `tabs::favorite_groups`. Por isso a barra só precisa ser redesenhada: `layout`, `update_title` e o arrasto de abas fazem isso.
 - `sidebar` guarda uma cópia da lista (`reload`), usada também pelas abas para a estrela. Ela é relida ao abrir, ao mudar um favorito e ao voltar para a janela (`WM_ACTIVATEAPP`), porque outra janela pode ter mudado a lista. O arquivo que não existe mais aparece apagado; clicar nele oferece removê-lo. Caminhos de rede não são consultados.
+
+**Navegador de pastas** (`explorer`, desenhado por `sidebar`)
+- Seção abaixo dos favoritos, como o Explorer do VS Code: uma pasta escolhida pelo usuário, em árvore, com pastas primeiro e ordem alfabética sem diferenciar maiúsculas. Ficam de fora itens ocultos ou do sistema e a pasta `.git`.
+- Escolher a pasta: o botão no título da seção, o aviso "Nenhuma pasta aberta", o botão direito no título ou Arquivo > Abrir pasta na barra lateral (que também mostra a barra, se escondida). O diálogo é o de escolher pasta do Windows (`IFileOpenDialog`, chamado pela tabela de métodos à mão, porque o `windows-sys` não traz interfaces COM) e começa na pasta atual ou na do arquivo da aba ativa.
+- Clique numa pasta abre ou fecha; num arquivo, abre numa aba (ou vai para a que já o mostra), e a linha da aba ativa fica destacada. Clique no título recolhe a seção. Botão direito: no título, abrir outra pasta, abrir no Explorador, atualizar e fechar a pasta; numa pasta, mostrar só ela (vira a raiz) ou abrir no Explorador; num arquivo, abrir, abrir a pasta dele e adicionar ou remover dos favoritos.
+- **Leitura sob demanda:** só as pastas abertas são lidas, na primeira vez que aparecem, e o resultado fica guardado (`explorer::lines` monta a árvore a cada desenho a partir dessa cópia). A cópia é esquecida ao voltar para a janela (`WM_ACTIVATEAPP`), ao abrir uma pasta e em Atualizar. Numa pasta de rede, voltar para a janela não relê, para não congelar.
+- Pasta raiz, seção recolhida e pastas abertas ficam nas configurações (`folder`, `folder_collapsed`, `folder_open`, uma pasta por linha), comuns a todas as janelas e gravadas ao fechar, como as outras da barra lateral.
+- As duas seções rolam juntas. O arrasto da barra lateral vale só para os favoritos.
 
 **Barra de abas**
 - A roda do mouse só rola a barra, sem trocar de aba (pedido do usuário). A ativa pode sair de vista; trocar de aba ou redimensionar a janela a traz de volta.

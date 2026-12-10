@@ -1,8 +1,8 @@
-//! Barra lateral, à esquerda do editor: por enquanto só a seção "Favoritos", com os grupos de abas
-//! e os arquivos marcados como favoritos (botão direito no grupo ou na aba). Pode ser escondida e
-//! ter a largura ajustada arrastando a borda direita.
+//! Barra lateral, à esquerda do editor: a seção "Favoritos", com os grupos de abas e os arquivos
+//! marcados como favoritos (botão direito no grupo ou na aba), e abaixo dela o navegador de pastas
+//! (`explorer`). Pode ser escondida e ter a largura ajustada arrastando a borda direita.
 
-use super::{layout, message, pathbar, scale, session, status_font, tabs, theme, wide, Ui, UI};
+use super::{explorer, layout, message, pathbar, scale, session, status_font, tabs, theme, wide, Ui, UI};
 use std::cell::{Cell, RefCell};
 use std::mem::{size_of, zeroed};
 use std::path::{Path, PathBuf};
@@ -26,6 +26,12 @@ const OPEN: usize = 1;
 const SHOW_IN_FOLDER: usize = 2;
 const REMOVE: usize = 3;
 const REOPEN: usize = 4;
+// Itens dos menus do navegador de pastas.
+const CHOOSE: usize = 5;
+const REFRESH: usize = 6;
+const CLOSE_FOLDER: usize = 7;
+const FAVORITE: usize = 8;
+const MAKE_ROOT: usize = 9;
 
 /// Um arquivo favorito, como mostrado na lista.
 struct Favorite {
@@ -68,6 +74,14 @@ enum Spot {
     Row(usize),
     /// Borda direita, que muda a largura.
     Edge,
+    /// Título da seção da pasta.
+    FolderHeader,
+    /// Botão de escolher a pasta, no título dela.
+    FolderButton,
+    /// Aviso de nenhuma pasta aberta; um clique escolhe uma.
+    FolderHint,
+    /// Índice em `explorer::lines()`.
+    Entry(usize),
 }
 
 thread_local! {
@@ -404,14 +418,58 @@ unsafe fn spot_at(ui: Ui, x: i32, y: i32) -> Option<Spot> {
     if y < header {
         return Some(Spot::Header);
     }
-    let index = ((y - header) / row_height(ui)) as usize;
-    (index < rows().len()).then_some(Spot::Row(index))
+    let row = row_height(ui);
+    let rows = rows();
+    let folder = folder_top(ui, &rows);
+    if y < folder {
+        let index = ((y - header) / row) as usize;
+        return (index < rows.len()).then_some(Spot::Row(index));
+    }
+    if y < folder + header {
+        let button = client.right - scale(ui, 5) - scale(ui, 26);
+        return Some(if x >= button { Spot::FolderButton } else { Spot::FolderHeader });
+    }
+    let y = y - folder - header;
+    if explorer::is_collapsed() {
+        return None;
+    }
+    if explorer::root().is_none() {
+        return (y < 2 * row).then_some(Spot::FolderHint);
+    }
+    let index = (y / row) as usize;
+    (index < explorer::lines().len()).then_some(Spot::Entry(index))
+}
+
+/// Linhas ocupadas pela seção "Favoritos": o aviso de lista vazia ocupa duas.
+fn favorite_lines(rows: &[Row]) -> i32 {
+    if COLLAPSED.get() {
+        0
+    } else if rows.is_empty() {
+        2
+    } else {
+        rows.len() as i32
+    }
+}
+
+/// Topo do título da seção da pasta, contado do começo do conteúdo.
+fn folder_top(ui: Ui, rows: &[Row]) -> i32 {
+    header_height(ui) + favorite_lines(rows) * row_height(ui)
+}
+
+/// Linhas ocupadas pela árvore: o aviso de nenhuma pasta ocupa duas; a pasta vazia, uma.
+fn folder_lines(lines: &[explorer::Line]) -> i32 {
+    if explorer::is_collapsed() {
+        0
+    } else if explorer::root().is_none() {
+        2
+    } else {
+        (lines.len() as i32).max(1)
+    }
 }
 
 /// Altura de todo o conteúdo, para limitar a rolagem.
 fn content_height(ui: Ui) -> i32 {
-    let rows = if COLLAPSED.get() { 0 } else { rows().len().max(2) as i32 };
-    header_height(ui) + rows * row_height(ui)
+    folder_top(ui, &rows()) + header_height(ui) + folder_lines(&explorer::lines()) * row_height(ui)
 }
 
 unsafe fn scroll_by(ui: Ui, delta: i32) {
@@ -536,6 +594,17 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                     }
                     None => {}
                 },
+                Some(Spot::FolderHeader) => {
+                    explorer::toggle_collapsed();
+                    scroll_by(ui, 0);
+                    refresh();
+                }
+                Some(Spot::FolderButton | Spot::FolderHint) => explorer::choose(ui),
+                Some(Spot::Entry(index)) => {
+                    if let Some(line) = explorer::lines().get(index) {
+                        open_entry(ui, &line.entry);
+                    }
+                }
                 _ => {}
             }
         }
@@ -554,6 +623,15 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                     Some(&Row::Closed { index, .. }) => closed_menu(ui, index, x, y),
                     _ => {}
                 }
+            }
+            match spot_at(ui, x, y) {
+                Some(Spot::FolderHeader | Spot::FolderButton | Spot::FolderHint) => folder_menu(ui, x, y),
+                Some(Spot::Entry(index)) => {
+                    if let Some(line) = explorer::lines().into_iter().nth(index) {
+                        entry_menu(ui, &line.entry, x, y);
+                    }
+                }
+                _ => {}
             }
         }
         _ => return DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -636,6 +714,71 @@ unsafe fn item_menu(ui: Ui, index: usize, x: i32, y: i32) {
     }
 }
 
+/// Clique num item da árvore: a pasta abre ou fecha; o arquivo abre numa aba.
+unsafe fn open_entry(ui: Ui, entry: &explorer::Entry) {
+    if entry.dir {
+        explorer::toggle(&entry.path);
+        scroll_by(ui, 0);
+        refresh();
+    } else if entry.path.exists() {
+        tabs::open_path(ui, &entry.path);
+        SetFocus(ui.view());
+    } else {
+        // Apagado depois da última leitura.
+        explorer::forget();
+        refresh();
+    }
+}
+
+unsafe fn folder_menu(ui: Ui, x: i32, y: i32) {
+    let menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING, CHOOSE, w!("Abrir pasta..."));
+    if let Some(root) = explorer::root() {
+        AppendMenuW(menu, MF_STRING, SHOW_IN_FOLDER, w!("Abrir no Explorador de Arquivos"));
+        AppendMenuW(menu, MF_STRING, REFRESH, w!("Atualizar"));
+        AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        AppendMenuW(menu, MF_STRING, CLOSE_FOLDER, w!("Fechar a pasta"));
+        match popup(ui, menu, x, y) {
+            CHOOSE => explorer::choose(ui),
+            SHOW_IN_FOLDER => pathbar::show_in_folder(ui, &root),
+            REFRESH => explorer::forget(),
+            CLOSE_FOLDER => explorer::set_root(None),
+            _ => {}
+        }
+    } else if popup(ui, menu, x, y) == CHOOSE {
+        explorer::choose(ui);
+    }
+    scroll_by(ui, 0);
+    refresh();
+}
+
+unsafe fn entry_menu(ui: Ui, entry: &explorer::Entry, x: i32, y: i32) {
+    let menu = CreatePopupMenu();
+    let favorite = is_favorite(&entry.path);
+    if entry.dir {
+        AppendMenuW(menu, MF_STRING, MAKE_ROOT, w!("Mostrar só esta pasta"));
+        AppendMenuW(menu, MF_STRING, SHOW_IN_FOLDER, w!("Abrir no Explorador de Arquivos"));
+    } else {
+        AppendMenuW(menu, MF_STRING, OPEN, w!("Abrir"));
+        AppendMenuW(menu, MF_STRING, SHOW_IN_FOLDER, w!("Abrir pasta do arquivo"));
+        AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        let label = if favorite { w!("Remover dos favoritos") } else { w!("Adicionar aos favoritos") };
+        AppendMenuW(menu, MF_STRING, FAVORITE, label);
+    }
+    match popup(ui, menu, x, y) {
+        OPEN => open_entry(ui, entry),
+        SHOW_IN_FOLDER => pathbar::show_in_folder(ui, &entry.path),
+        FAVORITE => set_favorite(ui, &entry.path, !favorite),
+        MAKE_ROOT => {
+            explorer::set_root(Some(entry.path.clone()));
+            SCROLL.set(0);
+            scroll_by(ui, 0);
+            refresh();
+        }
+        _ => {}
+    }
+}
+
 unsafe fn paint(ui: Ui, hwnd: HWND, dc: HDC) {
     let mut client: RECT = zeroed();
     GetClientRect(hwnd, &mut client);
@@ -684,7 +827,7 @@ unsafe fn paint(ui: Ui, hwnd: HWND, dc: HDC) {
         let row = row_height(ui);
         let rows = rows();
         if rows.is_empty() {
-            let hint = RECT { left: padding, top: top + scale(ui, 4), right: edge - padding, bottom: client.bottom };
+            let hint = RECT { left: padding, top: top + scale(ui, 4), right: edge - padding, bottom: top + 2 * row };
             let tip = "Nenhum favorito. Clique com o botão direito numa aba ou num grupo e escolha Adicionar aos favoritos.";
             text(tip, hint, colors.disabled, DT_LEFT | DT_WORDBREAK);
         }
@@ -775,12 +918,74 @@ unsafe fn paint(ui: Ui, hwnd: HWND, dc: HDC) {
             }
         });
     }
+
+    // Navegador de pastas.
+    let rows = rows();
+    let row = row_height(ui);
+    let top = folder_top(ui, &rows) - SCROLL.get();
+    let header = RECT { left: 0, top, right: edge, bottom: top + header_height(ui) };
+    if matches!(hot, Some(Spot::FolderHeader | Spot::FolderButton)) {
+        theme::fill(memory, &header, colors.line);
+    }
+    // Um traço separa as duas seções.
+    theme::fill(memory, &RECT { bottom: top + scale(ui, 1).max(1), ..header }, colors.line);
+    let chevron = RECT { left: padding / 2, right: padding / 2 + scale(ui, 20), ..header };
+    icon(if explorer::is_collapsed() { "\u{E76C}" } else { "\u{E70D}" }, chevron, colors.bar_text);
+    let root = explorer::root();
+    let button = RECT { left: edge - scale(ui, 4) - scale(ui, 26), right: edge - scale(ui, 4), ..header };
+    if hot == Some(Spot::FolderButton) {
+        let inner = RECT { top: header.top + scale(ui, 3), bottom: header.bottom - scale(ui, 3), ..button };
+        theme::fill(memory, &inner, colors.background);
+    }
+    icon("\u{E8B7}", button, colors.bar_text);
+    let title = root
+        .as_deref()
+        .and_then(Path::file_name)
+        .map_or_else(|| root.as_ref().map_or_else(|| "PASTA".to_owned(), |r| r.display().to_string()), |n| n.to_string_lossy().to_uppercase());
+    text(&title, RECT { left: chevron.right + scale(ui, 4), right: button.left, ..header }, colors.bar_text, DT_LEFT | line);
+    let mut top = header.bottom;
+    if !explorer::is_collapsed() {
+        if root.is_none() {
+            let hint = RECT { left: padding, top: top + scale(ui, 4), right: edge - padding, bottom: top + 2 * row };
+            if hot == Some(Spot::FolderHint) {
+                theme::fill(memory, &RECT { left: 0, top, right: edge, bottom: top + 2 * row }, colors.line);
+            }
+            text("Nenhuma pasta aberta. Clique aqui para escolher uma.", hint, colors.disabled, DT_LEFT | DT_WORDBREAK);
+        } else {
+            let lines = explorer::lines();
+            if lines.is_empty() {
+                let rect = RECT { left: padding, top, right: edge - padding, bottom: top + row };
+                text("Pasta vazia ou não encontrada.", rect, colors.disabled, DT_LEFT | line);
+            }
+            let active = tabs::with(|tab| tab.path.clone());
+            for (index, item) in lines.iter().enumerate() {
+                let rect = RECT { left: 0, top, right: edge, bottom: top + row };
+                top += row;
+                if rect.bottom < 0 || rect.top > client.bottom {
+                    continue;
+                }
+                let current = !item.entry.dir && active.as_deref().is_some_and(|p| session::same_path(p, &item.entry.path));
+                if current {
+                    theme::fill(memory, &rect, colors.background);
+                } else if hot == Some(Spot::Entry(index)) {
+                    theme::fill(memory, &rect, colors.line);
+                }
+                let left = padding / 2 + item.depth as i32 * scale(ui, 12);
+                let chevron = RECT { left, right: left + scale(ui, 20), ..rect };
+                if item.entry.dir {
+                    icon(if item.open { "\u{E70D}" } else { "\u{E76C}" }, chevron, colors.bar_text);
+                }
+                let room = RECT { left: chevron.right + scale(ui, 2), right: edge - padding, ..rect };
+                text(&item.entry.name, room, if current { colors.text } else { colors.bar_text }, DT_LEFT | line);
+            }
+        }
+    }
     // Onde a linha arrastada vai cair.
     if let Some(drag) = DRAG.get().filter(|d| d.moving) {
         let row = row_height(ui);
         let thickness = scale(ui, 2);
         let top_of = |index: usize| header_height(ui) + index as i32 * row - SCROLL.get();
-        match drop_slot(ui, &rows(), drag) {
+        match drop_slot(ui, &rows, drag) {
             Some(Slot { onto: Some(index), .. }) => {
                 // Contorno na linha do grupo fechado na lista.
                 let (top, left, right) = (top_of(index), padding / 4, edge - padding / 4);
