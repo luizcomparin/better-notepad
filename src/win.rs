@@ -491,7 +491,7 @@ unsafe fn command(ui: Ui, id: u16) {
         OPEN_FOLDER => pathbar::open_folder(ui),
         FAVORITE => sidebar::toggle_active(ui),
         SIDEBAR => sidebar::toggle(ui),
-        BROWSE_FOLDER => explorer::choose(ui),
+        BROWSE_FOLDER => explorer::choose(ui, None),
         CLEAR_RECENT => session::clear_recent(),
         RECENT..UNDO => open_recent(ui, (id - RECENT) as usize),
         NEXT_TAB => tabs::cycle(ui, true),
@@ -969,7 +969,7 @@ unsafe fn create_menu() -> (HMENU, HMENU, HMENU) {
     item(file, NEW_MARKDOWN, "Novo arquivo .&md");
     item(file, NEW_WINDOW, "Nova &janela\tCtrl+Shift+N");
     item(file, OPEN, "&Abrir...\tCtrl+O");
-    item(file, BROWSE_FOLDER, "Abrir pas&ta na barra lateral...");
+    item(file, BROWSE_FOLDER, "Selecionar pas&ta ou arquivo...");
     let recent = popup(file, "Abrir r&ecente");
     item(file, RELOAD, "Recarregar do &disco");
     item(file, OPEN_FOLDER, "Abrir &pasta do arquivo");

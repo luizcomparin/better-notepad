@@ -2,7 +2,7 @@
 //! apps Win32; usamos as mesmas mensagens e funções internas que o Notepad++ usa.
 
 use super::editor::{self, EditorColors};
-use super::{highlight, preview, tabs, toolbar, Ui, FONT, ZOOM};
+use super::{highlight, preview, sidebar, tabs, toolbar, Ui, FONT, ZOOM};
 use crate::markdown::Palette;
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -132,6 +132,7 @@ pub unsafe fn apply(ui: Ui) {
     }
     preview::restyle(ui);
     toolbar::restyle();
+    sidebar::restyle();
     RedrawWindow(ui.main, null_mut(), null_mut(), RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
 }
 

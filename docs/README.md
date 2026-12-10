@@ -21,7 +21,7 @@ Substituto do Bloco de Notas do Windows, o mais leve possível. A leveza é a pr
 - **Stack:** Rust, Win32 nativo (`windows-sys`), editor [Scintilla](https://scintilla.org) compilado junto, SQLite embutido (`rusqlite`). Markdown lido com `pulldown-cmark` e mostrado formatado num RichEdit do próprio Windows. Imagens lidas e gravadas pelo GDI+ do Windows.
 - **Plataforma:** Windows 11 x64. Linux e Mac são desejáveis no futuro.
 - **Idioma:** interface, comentários, commits e documentação em português; identificadores em inglês.
-- **Estado (dezembro de 2026):** v1 completa (paridade com o Bloco de Notas clássico, abas e sessão). Etapa 4, das modificações pedidas pelo usuário, em andamento: conforto nas abas, grupos de abas, arquivos e barra de busca, atalhos de edição do VS Code, Markdown (cores, visão formatada e barra de formatação), imagens no texto, instalação (`instalar.ps1`) e barra lateral com favoritos e navegador de pastas prontos (ver [backlog.md](backlog.md)).
+- **Estado (dezembro de 2026):** v1 completa (paridade com o Bloco de Notas clássico, abas e sessão). Etapa 4, das modificações pedidas pelo usuário, em andamento: conforto nas abas, grupos de abas, arquivos e barra de busca, atalhos de edição do VS Code, Markdown (cores, visão formatada e barra de formatação), imagens no texto, instalação (`instalar.ps1`) e barra lateral com favoritos e pastas fixadas prontos (ver [backlog.md](backlog.md)).
 
 | | Meta | Última medição |
 |---|---|---|
@@ -48,8 +48,8 @@ O usuário achou a abertura rápida. A meta de 50 ms não foi atingida, e quase 
 | `src/win/highlight.rs` | Cores do Markdown no editor (pinta o que o Scintilla pede) e aparência dos selos de imagem, em todos os arquivos |
 | `src/win/preview.rs` | Visão formatada do Markdown (RichEdit só de leitura) e cliques em links |
 | `src/win/pathbar.rs` | Barra do caminho, no topo: botão da barra lateral, caminho do arquivo da aba ativa e botão para abrir a pasta dele |
-| `src/win/sidebar.rs` | Barra lateral, à esquerda do editor, com as seções "Favoritos" e da pasta aberta |
-| `src/win/explorer.rs` | Navegador de pastas da barra lateral: pasta escolhida, árvore lida sob demanda e diálogo de escolher pasta |
+| `src/win/sidebar.rs` | Barra lateral, à esquerda do editor, com as seções "Favoritos" e "Pastas fixadas" |
+| `src/win/explorer.rs` | Pastas fixadas da barra lateral: as pastas, a árvore lida sob demanda e o diálogo de selecionar pasta ou arquivo |
 | `src/win/toolbar.rs` | Barra de formatação do Markdown, abaixo das abas, e suas dicas |
 | `src/win/find.rs` | Barra de localizar e substituir |
 | `src/win/goto.rs` | Diálogo de ir para linha |

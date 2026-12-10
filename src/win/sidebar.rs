@@ -1,5 +1,5 @@
 //! Barra lateral, à esquerda do editor: a seção "Favoritos", com os grupos de abas e os arquivos
-//! marcados como favoritos (botão direito no grupo ou na aba), e abaixo dela o navegador de pastas
+//! marcados como favoritos (botão direito no grupo ou na aba), e abaixo dela as pastas fixadas
 //! (`explorer`). Pode ser escondida e ter a largura ajustada arrastando a borda direita.
 
 use super::{explorer, layout, message, pathbar, scale, session, status_font, tabs, theme, wide, Ui, UI};
@@ -11,7 +11,7 @@ use windows_sys::core::w;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows_sys::Win32::UI::Controls::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -29,9 +29,11 @@ const REOPEN: usize = 4;
 // Itens dos menus do navegador de pastas.
 const CHOOSE: usize = 5;
 const REFRESH: usize = 6;
-const CLOSE_FOLDER: usize = 7;
+const UNPIN: usize = 7;
 const FAVORITE: usize = 8;
-const MAKE_ROOT: usize = 9;
+const PIN: usize = 9;
+/// Dica do botão das pastas fixadas.
+const CHOOSE_TIP: &str = "Selecionar pasta";
 
 /// Um arquivo favorito, como mostrado na lista.
 struct Favorite {
@@ -78,12 +80,14 @@ enum Spot {
     Edge,
     /// Título da seção da pasta.
     FolderHeader,
-    /// Botão de escolher a pasta, no título dela.
+    /// Botão "Selecionar pasta", no título da seção.
     FolderButton,
-    /// Aviso de nenhuma pasta aberta; um clique escolhe uma.
+    /// Aviso de nenhuma pasta fixada; um clique seleciona uma.
     FolderHint,
     /// Índice em `explorer::lines()`.
     Entry(usize),
+    /// Botão "Selecionar pasta" na linha de uma pasta fixada (índice em `explorer::lines()`).
+    EntryButton(usize),
 }
 
 thread_local! {
@@ -102,6 +106,8 @@ thread_local! {
     static RESIZING: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
     static DRAG: Cell<Option<Drag>> = const { Cell::new(None) };
     static SCROLL: Cell<i32> = const { Cell::new(0) };
+    /// Dica flutuante dos botões "Selecionar pasta", criada na primeira vez que o mouse passa por um.
+    static TIP: Cell<HWND> = const { Cell::new(null_mut()) };
 }
 
 // ---------- Estado lembrado ----------
@@ -451,19 +457,79 @@ unsafe fn spot_at(ui: Ui, x: i32, y: i32) -> Option<Spot> {
         let index = ((y - header) / row) as usize;
         return (index < rows.len()).then_some(Spot::Row(index));
     }
+    let on_button = x >= button_left(ui, client.right - 1);
     if y < folder + header {
-        let button = client.right - scale(ui, 5) - scale(ui, 26);
-        return Some(if x >= button { Spot::FolderButton } else { Spot::FolderHeader });
+        return Some(if on_button { Spot::FolderButton } else { Spot::FolderHeader });
     }
     let y = y - folder - header;
     if explorer::is_collapsed() {
         return None;
     }
-    if explorer::root().is_none() {
+    if explorer::roots().is_empty() {
         return (y < 2 * row).then_some(Spot::FolderHint);
     }
     let index = (y / row) as usize;
-    (index < explorer::lines().len()).then_some(Spot::Entry(index))
+    let lines = explorer::lines();
+    let line = lines.get(index)?;
+    Some(if line.root.is_some() && on_button { Spot::EntryButton(index) } else { Spot::Entry(index) })
+}
+
+/// Começo do botão "Selecionar pasta" numa faixa que termina em `right`.
+fn button_left(ui: Ui, right: i32) -> i32 {
+    right - scale(ui, 4) - scale(ui, 26)
+}
+
+/// Retângulo do botão "Selecionar pasta" sob `spot`, nas coordenadas da barra.
+unsafe fn button_rect(ui: Ui, spot: Spot) -> Option<RECT> {
+    let mut client: RECT = zeroed();
+    GetClientRect(WINDOW.get(), &mut client);
+    let top = folder_top(ui, &rows()) - SCROLL.get();
+    let (top, bottom) = match spot {
+        Spot::FolderButton => (top, top + header_height(ui)),
+        Spot::EntryButton(index) => {
+            let top = top + header_height(ui) + index as i32 * row_height(ui);
+            (top, top + row_height(ui))
+        }
+        _ => return None,
+    };
+    let right = client.right - 1;
+    Some(RECT { left: button_left(ui, right), top, right: right - scale(ui, 4), bottom })
+}
+
+/// Põe a dica sobre o botão sob o mouse, ou a tira.
+unsafe fn update_tip(ui: Ui) {
+    let rect = HOT.get().and_then(|spot| button_rect(ui, spot));
+    if TIP.get().is_null() {
+        if rect.is_none() {
+            return;
+        }
+        let controls = INITCOMMONCONTROLSEX { dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_BAR_CLASSES };
+        InitCommonControlsEx(&controls);
+        let style = WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX;
+        let tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, null(), style, 0, 0, 0, 0, ui.main, null_mut(), GetModuleHandleW(null()), null());
+        TIP.set(tip);
+        theme::style_tooltip(tip);
+        let mut text = wide(CHOOSE_TIP);
+        let mut info: TTTOOLINFOW = zeroed();
+        info.cbSize = size_of::<TTTOOLINFOW>() as u32;
+        info.uFlags = TTF_SUBCLASS;
+        info.hwnd = WINDOW.get();
+        info.lpszText = text.as_mut_ptr();
+        // A dica copia o texto.
+        SendMessageW(tip, TTM_ADDTOOLW, 0, (&raw const info) as LPARAM);
+    }
+    let mut info: TTTOOLINFOW = zeroed();
+    info.cbSize = size_of::<TTTOOLINFOW>() as u32;
+    info.hwnd = WINDOW.get();
+    info.rect = rect.unwrap_or(zeroed());
+    SendMessageW(TIP.get(), TTM_NEWTOOLRECTW, 0, (&raw const info) as LPARAM);
+}
+
+/// O tema mudou.
+pub unsafe fn restyle() {
+    if !TIP.get().is_null() {
+        theme::style_tooltip(TIP.get());
+    }
 }
 
 /// Linhas ocupadas pela seção "Favoritos": o aviso de lista vazia ocupa duas.
@@ -482,14 +548,14 @@ fn folder_top(ui: Ui, rows: &[Row]) -> i32 {
     header_height(ui) + favorite_lines(rows) * row_height(ui)
 }
 
-/// Linhas ocupadas pela árvore: o aviso de nenhuma pasta ocupa duas; a pasta vazia, uma.
+/// Linhas ocupadas pela árvore: o aviso de nenhuma pasta fixada ocupa duas.
 fn folder_lines(lines: &[explorer::Line]) -> i32 {
     if explorer::is_collapsed() {
         0
-    } else if explorer::root().is_none() {
+    } else if explorer::roots().is_empty() {
         2
     } else {
-        (lines.len() as i32).max(1)
+        lines.len() as i32
     }
 }
 
@@ -504,6 +570,9 @@ unsafe fn scroll_by(ui: Ui, delta: i32) {
     let limit = (content_height(ui) - client.bottom).max(0);
     let scroll = (SCROLL.get() + delta).clamp(0, limit);
     if SCROLL.replace(scroll) != scroll {
+        // Os botões saíram do lugar: a dica volta quando o mouse andar.
+        HOT.set(None);
+        update_tip(ui);
         refresh();
     }
 }
@@ -568,11 +637,13 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                 let mut track =
                     TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
                 TrackMouseEvent(&mut track);
+                update_tip(ui);
                 refresh();
             }
         }
         WM_MOUSELEAVE => {
             if HOT.replace(None).is_some() {
+                update_tip(ui);
                 refresh();
             }
         }
@@ -631,10 +702,15 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                     scroll_by(ui, 0);
                     refresh();
                 }
-                Some(Spot::FolderButton | Spot::FolderHint) => explorer::choose(ui),
+                Some(Spot::FolderButton | Spot::FolderHint) => explorer::choose(ui, None),
+                Some(Spot::EntryButton(index)) => {
+                    if let Some(line) = explorer::lines().get(index) {
+                        explorer::choose(ui, Some(&line.entry.path));
+                    }
+                }
                 Some(Spot::Entry(index)) => {
                     if let Some(line) = explorer::lines().get(index) {
-                        open_entry(ui, &line.entry);
+                        open_entry(ui, line);
                     }
                 }
                 _ => {}
@@ -658,9 +734,9 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             }
             match spot_at(ui, x, y) {
                 Some(Spot::FolderHeader | Spot::FolderButton | Spot::FolderHint) => folder_menu(ui, x, y),
-                Some(Spot::Entry(index)) => {
+                Some(Spot::Entry(index) | Spot::EntryButton(index)) => {
                     if let Some(line) = explorer::lines().into_iter().nth(index) {
-                        entry_menu(ui, &line.entry, x, y);
+                        entry_menu(ui, &line, x, y);
                     }
                 }
                 _ => {}
@@ -747,9 +823,10 @@ unsafe fn item_menu(ui: Ui, index: usize, x: i32, y: i32) {
 }
 
 /// Clique num item da árvore: a pasta abre ou fecha; o arquivo abre numa aba.
-unsafe fn open_entry(ui: Ui, entry: &explorer::Entry) {
+unsafe fn open_entry(ui: Ui, line: &explorer::Line) {
+    let entry = &line.entry;
     if entry.dir {
-        explorer::toggle(&entry.path);
+        explorer::toggle(&entry.path, line.root.is_some());
         scroll_by(ui, 0);
         refresh();
     } else if entry.path.exists() {
@@ -764,31 +841,31 @@ unsafe fn open_entry(ui: Ui, entry: &explorer::Entry) {
 
 unsafe fn folder_menu(ui: Ui, x: i32, y: i32) {
     let menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING, CHOOSE, w!("Abrir pasta..."));
-    if let Some(root) = explorer::root() {
-        AppendMenuW(menu, MF_STRING, SHOW_IN_FOLDER, w!("Abrir no Explorador de Arquivos"));
+    AppendMenuW(menu, MF_STRING, CHOOSE, w!("Selecionar pasta..."));
+    if !explorer::roots().is_empty() {
         AppendMenuW(menu, MF_STRING, REFRESH, w!("Atualizar"));
-        AppendMenuW(menu, MF_SEPARATOR, 0, null());
-        AppendMenuW(menu, MF_STRING, CLOSE_FOLDER, w!("Fechar a pasta"));
-        match popup(ui, menu, x, y) {
-            CHOOSE => explorer::choose(ui),
-            SHOW_IN_FOLDER => pathbar::show_in_folder(ui, &root),
-            REFRESH => explorer::forget(),
-            CLOSE_FOLDER => explorer::set_root(None),
-            _ => {}
-        }
-    } else if popup(ui, menu, x, y) == CHOOSE {
-        explorer::choose(ui);
+    }
+    match popup(ui, menu, x, y) {
+        CHOOSE => explorer::choose(ui, None),
+        REFRESH => explorer::forget(),
+        _ => {}
     }
     scroll_by(ui, 0);
     refresh();
 }
 
-unsafe fn entry_menu(ui: Ui, entry: &explorer::Entry, x: i32, y: i32) {
+unsafe fn entry_menu(ui: Ui, line: &explorer::Line, x: i32, y: i32) {
+    let entry = &line.entry;
     let menu = CreatePopupMenu();
     let favorite = is_favorite(&entry.path);
-    if entry.dir {
-        AppendMenuW(menu, MF_STRING, MAKE_ROOT, w!("Mostrar só esta pasta"));
+    if line.root.is_some() {
+        AppendMenuW(menu, MF_STRING, CHOOSE, w!("Selecionar pasta..."));
+        AppendMenuW(menu, MF_STRING, SHOW_IN_FOLDER, w!("Abrir no Explorador de Arquivos"));
+        AppendMenuW(menu, MF_STRING, REFRESH, w!("Atualizar"));
+        AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        AppendMenuW(menu, MF_STRING, UNPIN, w!("Desafixar a pasta"));
+    } else if entry.dir {
+        AppendMenuW(menu, MF_STRING, PIN, w!("Fixar esta pasta"));
         AppendMenuW(menu, MF_STRING, SHOW_IN_FOLDER, w!("Abrir no Explorador de Arquivos"));
     } else {
         AppendMenuW(menu, MF_STRING, OPEN, w!("Abrir"));
@@ -798,17 +875,17 @@ unsafe fn entry_menu(ui: Ui, entry: &explorer::Entry, x: i32, y: i32) {
         AppendMenuW(menu, MF_STRING, FAVORITE, label);
     }
     match popup(ui, menu, x, y) {
-        OPEN => open_entry(ui, entry),
+        OPEN => open_entry(ui, line),
         SHOW_IN_FOLDER => pathbar::show_in_folder(ui, &entry.path),
         FAVORITE => set_favorite(ui, &entry.path, !favorite),
-        MAKE_ROOT => {
-            explorer::set_root(Some(entry.path.clone()));
-            SCROLL.set(0);
-            scroll_by(ui, 0);
-            refresh();
-        }
+        CHOOSE => explorer::choose(ui, Some(&entry.path)),
+        REFRESH => explorer::forget(),
+        PIN => explorer::add_root(entry.path.clone()),
+        UNPIN => explorer::remove_root(line.root.unwrap_or(usize::MAX)),
         _ => {}
     }
+    scroll_by(ui, 0);
+    refresh();
 }
 
 unsafe fn paint(ui: Ui, hwnd: HWND, dc: HDC) {
@@ -951,7 +1028,7 @@ unsafe fn paint(ui: Ui, hwnd: HWND, dc: HDC) {
         });
     }
 
-    // Navegador de pastas.
+    // Pastas fixadas.
     let rows = rows();
     let row = row_height(ui);
     let top = folder_top(ui, &rows) - SCROLL.get();
@@ -963,32 +1040,30 @@ unsafe fn paint(ui: Ui, hwnd: HWND, dc: HDC) {
     theme::fill(memory, &RECT { bottom: top + scale(ui, 1).max(1), ..header }, colors.line);
     let chevron = RECT { left: padding / 2, right: padding / 2 + scale(ui, 20), ..header };
     icon(if explorer::is_collapsed() { "\u{E76C}" } else { "\u{E70D}" }, chevron, colors.bar_text);
-    let root = explorer::root();
-    let button = RECT { left: edge - scale(ui, 4) - scale(ui, 26), right: edge - scale(ui, 4), ..header };
-    if hot == Some(Spot::FolderButton) {
-        let inner = RECT { top: header.top + scale(ui, 3), bottom: header.bottom - scale(ui, 3), ..button };
-        theme::fill(memory, &inner, colors.background);
-    }
-    icon("\u{E8B7}", button, colors.bar_text);
-    let title = root
-        .as_deref()
-        .and_then(Path::file_name)
-        .map_or_else(|| root.as_ref().map_or_else(|| "PASTA".to_owned(), |r| r.display().to_string()), |n| n.to_string_lossy().to_uppercase());
-    text(&title, RECT { left: chevron.right + scale(ui, 4), right: button.left, ..header }, colors.bar_text, DT_LEFT | line);
+    // Botão "Selecionar pasta", com o fundo marcado sob o mouse.
+    let choose_button = |band: &RECT, hot: bool| {
+        let button = RECT { left: button_left(ui, edge), right: edge - scale(ui, 4), ..*band };
+        if hot {
+            let inner = RECT { top: band.top + scale(ui, 3), bottom: band.bottom - scale(ui, 3), ..button };
+            theme::fill(memory, &inner, colors.background);
+        }
+        icon("\u{E8B7}", button, colors.bar_text);
+        button.left
+    };
+    let button = choose_button(&header, hot == Some(Spot::FolderButton));
+    let roots = explorer::roots();
+    let title = if roots.is_empty() { "PASTAS FIXADAS".to_owned() } else { format!("PASTAS FIXADAS ({})", roots.len()) };
+    text(&title, RECT { left: chevron.right + scale(ui, 4), right: button, ..header }, colors.bar_text, DT_LEFT | line);
     let mut top = header.bottom;
     if !explorer::is_collapsed() {
-        if root.is_none() {
+        if roots.is_empty() {
             let hint = RECT { left: padding, top: top + scale(ui, 4), right: edge - padding, bottom: top + 2 * row };
             if hot == Some(Spot::FolderHint) {
                 theme::fill(memory, &RECT { left: 0, top, right: edge, bottom: top + 2 * row }, colors.line);
             }
-            text("Nenhuma pasta aberta. Clique aqui para escolher uma.", hint, colors.disabled, DT_LEFT | DT_WORDBREAK);
+            text("Nenhuma pasta fixada. Clique aqui para selecionar uma.", hint, colors.disabled, DT_LEFT | DT_WORDBREAK);
         } else {
             let lines = explorer::lines();
-            if lines.is_empty() {
-                let rect = RECT { left: padding, top, right: edge - padding, bottom: top + row };
-                text("Pasta vazia ou não encontrada.", rect, colors.disabled, DT_LEFT | line);
-            }
             let active = tabs::with(|tab| tab.path.clone());
             for (index, item) in lines.iter().enumerate() {
                 let rect = RECT { left: 0, top, right: edge, bottom: top + row };
@@ -999,7 +1074,9 @@ unsafe fn paint(ui: Ui, hwnd: HWND, dc: HDC) {
                 let current = !item.entry.dir && active.as_deref().is_some_and(|p| session::same_path(p, &item.entry.path));
                 if current {
                     theme::fill(memory, &rect, colors.background);
-                } else if hot == Some(Spot::Entry(index)) || DRAG.get().is_some_and(|d| d.moving && d.entry && d.row == index) {
+                } else if matches!(hot, Some(Spot::Entry(i) | Spot::EntryButton(i)) if i == index)
+                    || DRAG.get().is_some_and(|d| d.moving && d.entry && d.row == index)
+                {
                     theme::fill(memory, &rect, colors.line);
                 }
                 let left = padding / 2 + item.depth as i32 * scale(ui, 12);
@@ -1007,8 +1084,21 @@ unsafe fn paint(ui: Ui, hwnd: HWND, dc: HDC) {
                 if item.entry.dir {
                     icon(if item.open { "\u{E70D}" } else { "\u{E76C}" }, chevron, colors.bar_text);
                 }
-                let room = RECT { left: chevron.right + scale(ui, 2), right: edge - padding, ..rect };
+                let mut room = RECT { left: chevron.right + scale(ui, 2), right: edge - padding, ..rect };
+                if item.root.is_some() {
+                    room.right = choose_button(&rect, hot == Some(Spot::EntryButton(index))) - scale(ui, 2);
+                }
                 text(&item.entry.name, room, if current { colors.text } else { colors.bar_text }, DT_LEFT | line);
+                // Nas pastas fixadas, apagado, o caminho da pasta de cima, para distinguir as de mesmo nome.
+                if let Some(parent) = item.root.and(item.entry.path.parent()) {
+                    let mut size: SIZE = zeroed();
+                    let units: Vec<u16> = item.entry.name.encode_utf16().collect();
+                    GetTextExtentPoint32W(memory, units.as_ptr(), units.len() as i32, &mut size);
+                    let note = RECT { left: room.left + size.cx + scale(ui, 8), ..room };
+                    if note.left < note.right {
+                        text(&parent.display().to_string(), note, colors.disabled, DT_LEFT | line | DT_PATH_ELLIPSIS);
+                    }
+                }
             }
         }
     }

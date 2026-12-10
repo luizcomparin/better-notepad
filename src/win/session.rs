@@ -331,7 +331,7 @@ pub fn load_settings() {
     }
     let flag = |key| get(key).map(|v| v == "1");
     sidebar::load_settings(flag("sidebar"), get("sidebar_width").and_then(|v| v.parse().ok()), flag("favorites_collapsed"));
-    explorer::load_settings(get("folder"), flag("folder_collapsed"), get("folder_open"));
+    explorer::load_settings(get("folders"), get("folder"), flag("folder_collapsed"), get("folder_open"), get("folders_shut"));
 }
 
 pub fn save_settings() {
@@ -344,8 +344,9 @@ pub fn save_settings() {
     set("sidebar", if shown { "1" } else { "0" });
     set("sidebar_width", &width.to_string());
     set("favorites_collapsed", if collapsed { "1" } else { "0" });
-    let (folder, collapsed, open) = explorer::settings();
-    set("folder", &folder);
+    let (folders, collapsed, open, shut) = explorer::settings();
+    set("folders_shut", &shut);
+    set("folders", &folders);
     set("folder_collapsed", if collapsed { "1" } else { "0" });
     set("folder_open", &open);
 }
