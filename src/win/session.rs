@@ -334,6 +334,15 @@ pub fn load_settings() {
     explorer::load_settings(get("folders"), get("folder"), flag("folder_collapsed"), get("folder_open"), get("folders_shut"));
 }
 
+/// Pastas fixadas no banco, uma por linha. `None` sem banco ou se nunca foram gravadas.
+pub fn pinned_folders() -> Option<String> {
+    get("folders")
+}
+
+pub fn save_pinned_folders(folders: &str) {
+    set("folders", folders);
+}
+
 pub fn save_settings() {
     set("zoom", &ZOOM.get().to_string());
     set("wrap", if WRAPPED.get() { "1" } else { "0" });
@@ -344,9 +353,10 @@ pub fn save_settings() {
     set("sidebar", if shown { "1" } else { "0" });
     set("sidebar_width", &width.to_string());
     set("favorites_collapsed", if collapsed { "1" } else { "0" });
-    let (folders, collapsed, open, shut) = explorer::settings();
+    // As pastas fixadas não: são gravadas quando mudam, como os favoritos. Gravadas aqui, a última
+    // janela a fechar apagaria as fixadas nas outras.
+    let (collapsed, open, shut) = explorer::settings();
     set("folders_shut", &shut);
-    set("folders", &folders);
     set("folder_collapsed", if collapsed { "1" } else { "0" });
     set("folder_open", &open);
 }

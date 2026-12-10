@@ -57,22 +57,37 @@ fn join(set: &HashSet<PathBuf>) -> String {
     list.join("\n")
 }
 
-/// Configurações guardadas no banco: pastas fixadas, seção recolhida, subpastas abertas e pastas
-/// fixadas fechadas, as listas com uma pasta por linha.
-pub fn settings() -> (String, bool, String, String) {
-    let roots = ROOTS.with_borrow(|roots| roots.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n"));
-    (roots, COLLAPSED.get(), OPEN.with_borrow(join), SHUT.with_borrow(join))
+fn paths(text: Option<String>) -> Vec<PathBuf> {
+    text.unwrap_or_default().lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect()
+}
+
+/// Configurações guardadas no banco ao fechar a janela: seção recolhida, subpastas abertas e pastas
+/// fixadas fechadas, as listas com uma pasta por linha. As pastas fixadas são gravadas quando
+/// mudam, em `save_roots`.
+pub fn settings() -> (bool, String, String) {
+    (COLLAPSED.get(), OPEN.with_borrow(join), SHUT.with_borrow(join))
 }
 
 /// `legacy`: a pasta única da primeira versão (configuração `folder`), usada se não houver lista.
 pub fn load_settings(roots: Option<String>, legacy: Option<String>, collapsed: Option<bool>, open: Option<String>, shut: Option<String>) {
-    let lines = |text: Option<String>| -> Vec<PathBuf> {
-        text.unwrap_or_default().lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect()
-    };
-    ROOTS.set(if roots.is_some() { lines(roots) } else { lines(legacy) });
+    ROOTS.set(if roots.is_some() { paths(roots) } else { paths(legacy) });
     COLLAPSED.set(collapsed.unwrap_or(false));
-    OPEN.set(lines(open).into_iter().collect());
-    SHUT.set(lines(shut).into_iter().collect());
+    OPEN.set(paths(open).into_iter().collect());
+    SHUT.set(paths(shut).into_iter().collect());
+}
+
+/// Cada janela é um processo: as pastas fixadas vão para o banco assim que mudam, para valerem nas
+/// outras janelas e não serem apagadas quando outra janela fechar.
+fn save_roots() {
+    let text = ROOTS.with_borrow(|roots| roots.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n"));
+    session::save_pinned_folders(&text);
+}
+
+/// Relê as pastas fixadas, que outra janela pode ter mudado. Sem banco, fica como está.
+pub fn reload_roots() {
+    if let Some(text) = session::pinned_folders() {
+        ROOTS.set(paths(Some(text)));
+    }
 }
 
 pub fn roots() -> Vec<PathBuf> {
@@ -89,11 +104,13 @@ pub fn toggle_collapsed() {
 
 /// Fixa a pasta, já aberta. Se já estava fixada, só a abre.
 pub fn add_root(folder: PathBuf) {
+    reload_roots();
     ROOTS.with_borrow_mut(|roots| {
         if !roots.iter().any(|r| session::same_path(r, &folder)) {
             roots.push(folder.clone());
         }
     });
+    save_roots();
     let folder = ROOTS.with_borrow(|roots| roots.iter().find(|r| session::same_path(r, &folder)).cloned()).unwrap_or(folder);
     SHUT.with_borrow_mut(|shut| shut.remove(&folder));
     CACHE.with_borrow_mut(|cache| cache.remove(&folder));
@@ -105,6 +122,7 @@ pub fn remove_root(index: usize) {
     let Some(removed) = ROOTS.with_borrow_mut(|roots| (index < roots.len()).then(|| roots.remove(index))) else {
         return;
     };
+    save_roots();
     let roots = roots();
     OPEN.with_borrow_mut(|open| open.retain(|p| !p.starts_with(&removed) || roots.iter().any(|r| p.starts_with(r))));
     SHUT.with_borrow_mut(|shut| shut.remove(&removed));

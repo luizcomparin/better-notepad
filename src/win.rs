@@ -410,8 +410,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_TIMER if wparam == DISK_TIMER => tabs::check_disk(ui, true),
         // Voltando de outro programa, que pode ter mexido no arquivo.
         WM_ACTIVATEAPP if wparam != 0 => {
-            // Outra janela pode ter mudado os favoritos.
+            // Outra janela pode ter mudado os favoritos e as pastas fixadas.
             sidebar::reload();
+            explorer::reload_roots();
             // E outro programa, os arquivos das pastas mostradas na barra lateral.
             explorer::forget_local();
             InvalidateRect(ui.main, null(), 0);
