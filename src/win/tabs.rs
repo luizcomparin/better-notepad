@@ -61,6 +61,10 @@ struct Group {
     color: usize,
     /// Mostrado como uma pílula, sem as abas.
     collapsed: bool,
+    /// Está nos favoritos da barra lateral.
+    favorite: bool,
+    /// Aberto na barra lateral, mostrando as abas.
+    listed: bool,
 }
 
 /// Situação do arquivo no disco em relação ao que a aba leu ou gravou.
@@ -717,7 +721,15 @@ pub fn load_saved((saved, groups): (Vec<SavedTab>, Vec<SavedGroup>)) -> Option<u
     let saved: Vec<_> = saved.into_iter().filter(|s| s.path.is_some() || s.content.is_some()).collect();
     let active = saved.iter().rposition(|s| s.active).or(saved.len().checked_sub(1)).map(|i| saved[i].id);
     let ids: Vec<i64> = groups.iter().map(|g| g.id).collect();
-    GROUPS.set(groups.into_iter().map(|g| Group { id: g.id, name: g.name, color: g.color, collapsed: g.collapsed }).collect());
+    let group = |g: SavedGroup| Group {
+        id: g.id,
+        name: g.name,
+        color: g.color,
+        collapsed: g.collapsed,
+        favorite: g.favorite,
+        listed: g.listed,
+    };
+    GROUPS.set(groups.into_iter().map(group).collect());
     TABS.set(saved.into_iter().map(Tab::from_saved).collect());
     rearrange(|tabs| {
         // Aba de um grupo que não existe mais fica solta.
@@ -750,7 +762,14 @@ pub unsafe fn snapshot() -> (Vec<SavedTab>, Arrangement) {
         TABS.with_borrow(|tabs| tabs.iter().map(|t| (t.edit, t.dirty, saved_tab(t))).collect());
     let active = TABS.with_borrow(|tabs| tabs.get(ACTIVE.get()).map_or(0, |t| t.id));
     let groups = GROUPS.with_borrow(|groups| {
-        let saved = |g: &Group| SavedGroup { id: g.id, name: g.name.clone(), color: g.color, collapsed: g.collapsed };
+        let saved = |g: &Group| SavedGroup {
+            id: g.id,
+            name: g.name.clone(),
+            color: g.color,
+            collapsed: g.collapsed,
+            favorite: g.favorite,
+            listed: g.listed,
+        };
         groups.iter().map(saved).collect()
     });
     let mut arrangement = Arrangement { tabs: Vec::new(), groups, active };
@@ -816,7 +835,7 @@ unsafe fn new_group(ui: Ui, tab: i64) {
     };
     let id = new_id();
     let color = free_color();
-    GROUPS.with_borrow_mut(|groups| groups.push(Group { id, name, color, collapsed: false }));
+    GROUPS.with_borrow_mut(|groups| groups.push(Group { id, name, color, collapsed: false, favorite: false, listed: false }));
     move_tab(ui, tab, Some(id));
 }
 
@@ -855,6 +874,60 @@ unsafe fn set_color(ui: Ui, group: i64, color: usize) {
 unsafe fn ungroup(ui: Ui, group: i64) {
     rearrange(|tabs| tabs.iter_mut().filter(|t| t.group == Some(group)).for_each(|t| t.group = None));
     regrouped(ui);
+}
+
+/// Grupo favorito, como a barra lateral o mostra.
+pub struct FavoriteGroup {
+    pub id: i64,
+    pub name: String,
+    pub color: COLORREF,
+    /// Aberto na barra lateral.
+    pub listed: bool,
+    /// Id e nome de cada aba do grupo, na ordem da barra de abas.
+    pub tabs: Vec<(i64, String)>,
+}
+
+pub fn favorite_groups() -> Vec<FavoriteGroup> {
+    let groups: Vec<(i64, String, usize, bool)> = GROUPS
+        .with_borrow(|groups| groups.iter().filter(|g| g.favorite).map(|g| (g.id, g.name.clone(), g.color, g.listed)).collect());
+    TABS.with_borrow(|tabs| {
+        groups
+            .into_iter()
+            .map(|(id, name, color, listed)| FavoriteGroup {
+                id,
+                name,
+                color: theme::group_color(color),
+                listed,
+                tabs: tabs.iter().filter(|t| t.group == Some(id)).map(|t| (t.id, t.name())).collect(),
+            })
+            .collect()
+    })
+}
+
+/// Id da aba ativa.
+pub fn active_id() -> i64 {
+    TABS.with_borrow(|tabs| tabs.get(ACTIVE.get()).map_or(0, |t| t.id))
+}
+
+/// Vai para a aba com este id (abrindo o grupo dela, se estiver recolhido).
+pub unsafe fn go_to(ui: Ui, id: i64) {
+    if let Some(index) = index_of(id) {
+        activate(ui, index);
+    }
+}
+
+/// Põe o grupo nos favoritos ou o tira. A estrela muda a largura da pílula.
+pub unsafe fn set_group_favorite(ui: Ui, group: i64, on: bool) {
+    GROUPS.with_borrow_mut(|groups| groups.iter_mut().filter(|g| g.id == group).for_each(|g| g.favorite = on));
+    layout(ui);
+    session::schedule(ui, 0);
+}
+
+/// Abre ou fecha o grupo na barra lateral, sem mexer na barra de abas.
+pub unsafe fn set_group_listed(ui: Ui, group: i64, listed: bool) {
+    GROUPS.with_borrow_mut(|groups| groups.iter_mut().filter(|g| g.id == group).for_each(|g| g.listed = listed));
+    sidebar::refresh();
+    session::schedule(ui, 0);
 }
 
 /// Aba nova, vazia, no fim do grupo.
@@ -907,6 +980,7 @@ const NEW_TAB_IN_GROUP: usize = 1005;
 const UNGROUP: usize = 1006;
 const CLOSE_GROUP: usize = 1007;
 const FAVORITE: usize = 1008;
+const FAVORITE_GROUP: usize = 1009;
 /// + índice em `theme::GROUP_COLORS`.
 const GROUP_COLOR: usize = 1100;
 /// + índice na lista de grupos do menu.
@@ -969,11 +1043,14 @@ unsafe fn tab_menu(ui: Ui, index: usize, x: i32, y: i32) {
 
 /// Botão direito no nome de um grupo ou na pílula.
 unsafe fn group_menu(ui: Ui, group: i64, x: i32, y: i32) {
-    let found = GROUPS.with_borrow(|groups| groups.iter().find(|g| g.id == group).map(|g| (g.collapsed, g.color)));
-    let Some((collapsed, color)) = found else {
+    let found = GROUPS.with_borrow(|groups| groups.iter().find(|g| g.id == group).map(|g| (g.collapsed, g.color, g.favorite)));
+    let Some((collapsed, color, favorite)) = found else {
         return;
     };
     let menu = CreatePopupMenu();
+    let label = if favorite { w!("Remover dos favoritos") } else { w!("Adicionar aos favoritos") };
+    AppendMenuW(menu, MF_STRING, FAVORITE_GROUP, label);
+    AppendMenuW(menu, MF_SEPARATOR, 0, null());
     AppendMenuW(menu, MF_STRING, TOGGLE_GROUP, if collapsed { w!("Expandir") } else { w!("Recolher") });
     AppendMenuW(menu, MF_STRING, RENAME_GROUP, w!("Renomear..."));
     let colors = CreatePopupMenu();
@@ -987,6 +1064,7 @@ unsafe fn group_menu(ui: Ui, group: i64, x: i32, y: i32) {
     AppendMenuW(menu, MF_STRING, UNGROUP, w!("Desagrupar"));
     AppendMenuW(menu, MF_STRING, CLOSE_GROUP, w!("Fechar o grupo"));
     match popup(ui, menu, x, y) {
+        FAVORITE_GROUP => set_group_favorite(ui, group, !favorite),
         TOGGLE_GROUP => set_collapsed(ui, group, !collapsed),
         RENAME_GROUP => rename_group(ui, group),
         NEW_TAB_IN_GROUP => open_in_group(ui, group),
@@ -1303,11 +1381,14 @@ fn approach(current: f32, target: f32, seconds: f32) -> f32 {
     if (next - target).abs() < 0.5 { target } else { next }
 }
 
+/// Espaço da estrela de favorito antes do nome de um grupo, a 96 dpi.
+const STAR_WIDTH: i32 = 17;
+
 /// Largura das pílulas, medida com a fonte da barra.
 unsafe fn pill_widths(ui: Ui, slots: &[Option<i64>]) -> Vec<(i64, i32)> {
-    let pills: Vec<(i64, String)> = GROUPS.with_borrow(|groups| {
+    let pills: Vec<(i64, String, bool)> = GROUPS.with_borrow(|groups| {
         let count = |id| slots.iter().filter(|&&g| g == Some(id)).count();
-        groups.iter().filter(|g| g.collapsed).map(|g| (g.id, pill_label(&g.name, count(g.id)))).collect()
+        groups.iter().filter(|g| g.collapsed).map(|g| (g.id, pill_label(&g.name, count(g.id)), g.favorite)).collect()
     });
     if pills.is_empty() {
         return Vec::new();
@@ -1317,11 +1398,12 @@ unsafe fn pill_widths(ui: Ui, slots: &[Option<i64>]) -> Vec<(i64, i32)> {
     let old = SelectObject(dc, font);
     let widths = pills
         .into_iter()
-        .map(|(id, label)| {
+        .map(|(id, label, favorite)| {
             let units: Vec<u16> = label.encode_utf16().collect();
             let mut size: SIZE = zeroed();
             GetTextExtentPoint32W(dc, units.as_ptr(), units.len() as i32, &mut size);
-            (id, (size.cx + scale(ui, 24)).clamp(scale(ui, 48), scale(ui, 220)))
+            let star = if favorite { STAR_WIDTH } else { 0 };
+            (id, (size.cx + scale(ui, 24 + star)).clamp(scale(ui, 48), scale(ui, 220 + star)))
         })
         .collect();
     SelectObject(dc, old);
@@ -1477,8 +1559,13 @@ pub unsafe fn paint(ui: Ui, dc: HDC) {
     );
     let labels = labels();
     let slots = slots();
-    let groups: Vec<(i64, String, COLORREF)> =
-        GROUPS.with_borrow(|groups| groups.iter().map(|g| (g.id, g.name.clone(), theme::group_color(g.color))).collect());
+    let groups: Vec<(i64, String, COLORREF, bool)> = GROUPS
+        .with_borrow(|groups| groups.iter().map(|g| (g.id, g.name.clone(), theme::group_color(g.color), g.favorite)).collect());
+    let star = |rect: RECT, color: COLORREF| {
+        let old = SelectObject(memory, icons);
+        text("\u{E735}", rect, color, DT_LEFT);
+        SelectObject(memory, old);
+    };
     let group = |id: i64| groups.iter().find(|g| g.0 == id);
     let radius = scale(ui, 10);
     // Abas cortadas pela borda não podem invadir o "+".
@@ -1521,7 +1608,7 @@ pub unsafe fn paint(ui: Ui, dc: HDC) {
                 text("×", RECT { left: close, ..rect }, color, DT_CENTER);
             }
             Kind::Pill(id) => {
-                let Some((_, name, color)) = group(id) else {
+                let Some((_, name, color, favorite)) = group(id) else {
                     continue;
                 };
                 let inset = scale(ui, 5);
@@ -1536,14 +1623,28 @@ pub unsafe fn paint(ui: Ui, dc: HDC) {
                 }
                 let count = slots.iter().filter(|&&g| g == Some(id)).count();
                 let padding = scale(ui, 8);
-                let label = RECT { left: pill.left + padding, right: pill.right - padding, ..pill };
-                text(&pill_label(name, count), label, theme::text_over(*color), DT_CENTER);
+                let mut label = RECT { left: pill.left + padding, right: pill.right - padding, ..pill };
+                let over = theme::text_over(*color);
+                if *favorite {
+                    // Estrela e nome centralizados juntos.
+                    let units: Vec<u16> = pill_label(name, count).encode_utf16().collect();
+                    let mut size: SIZE = zeroed();
+                    GetTextExtentPoint32W(memory, units.as_ptr(), units.len() as i32, &mut size);
+                    let room = label.right - label.left;
+                    let used = (scale(ui, STAR_WIDTH) + size.cx).min(room);
+                    label.left += (room - used) / 2;
+                    star(RECT { right: label.left + scale(ui, STAR_WIDTH), ..label }, over);
+                    label.left += scale(ui, STAR_WIDTH);
+                    text(&pill_label(name, count), label, over, DT_LEFT);
+                } else {
+                    text(&pill_label(name, count), label, over, DT_CENTER);
+                }
             }
         }
     }
     // Contorno e nome dos grupos expandidos, por cima das abas.
     for frame in &strip.bar.frames {
-        let Some((_, name, color)) = group(frame.group) else {
+        let Some((_, name, color, favorite)) = group(frame.group) else {
             continue;
         };
         let rect = RECT { left: frame.left - offset, top: scale(ui, 2), right: frame.right - offset, bottom };
@@ -1552,7 +1653,11 @@ pub unsafe fn paint(ui: Ui, dc: HDC) {
         }
         rounded(memory, &rect, *color, None, radius);
         let padding = scale(ui, 10);
-        let label = RECT { left: rect.left + padding, right: rect.right - padding, top: rect.top, bottom: top };
+        let mut label = RECT { left: rect.left + padding, right: rect.right - padding, top: rect.top, bottom: top };
+        if *favorite {
+            star(RECT { right: label.left + scale(ui, STAR_WIDTH), ..label }, theme::star());
+            label.left += scale(ui, STAR_WIDTH);
+        }
         text(name, label, *color, DT_LEFT);
     }
     RestoreDC(memory, saved);
@@ -1637,6 +1742,8 @@ unsafe fn drag_tab(ui: Ui) {
     }
     if moved {
         MOVED.set(true);
+        // A ordem das abas dos grupos favoritos também está na barra lateral.
+        sidebar::refresh();
         if strip_height(ui) != height {
             layout(ui);
         }

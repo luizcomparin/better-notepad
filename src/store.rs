@@ -37,6 +37,10 @@ pub struct SavedGroup {
     pub name: String,
     pub color: usize,
     pub collapsed: bool,
+    /// Está nos favoritos da barra lateral.
+    pub favorite: bool,
+    /// Aberto na barra lateral, mostrando as abas.
+    pub listed: bool,
 }
 
 /// Lugar de cada aba na janela.
@@ -99,6 +103,13 @@ impl Store {
         }
         if !columns.iter().any(|c| c == "group_id") {
             connection.execute("ALTER TABLE tabs ADD COLUMN group_id INTEGER", [])?;
+        }
+        let columns: Vec<String> =
+            connection.prepare("SELECT name FROM pragma_table_info('groups')")?.query_map([], |row| row.get(0))?.collect::<Result<_>>()?;
+        for column in ["favorite", "listed"] {
+            if !columns.iter().any(|c| c == column) {
+                connection.execute(&format!("ALTER TABLE groups ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0"), [])?;
+            }
         }
         Ok(Store { connection })
     }
@@ -172,9 +183,17 @@ impl Store {
     }
 
     pub fn groups(&self, window: i64) -> Result<Vec<SavedGroup>> {
-        let mut statement = self.connection.prepare("SELECT id, name, color, collapsed FROM groups WHERE window = ?1 ORDER BY id")?;
+        let mut statement =
+            self.connection.prepare("SELECT id, name, color, collapsed, favorite, listed FROM groups WHERE window = ?1 ORDER BY id")?;
         let rows = statement.query_map([window], |row| {
-            Ok(SavedGroup { id: row.get(0)?, name: row.get(1)?, color: row.get::<_, u32>(2)? as usize, collapsed: row.get(3)? })
+            Ok(SavedGroup {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                color: row.get::<_, u32>(2)? as usize,
+                collapsed: row.get(3)?,
+                favorite: row.get(4)?,
+                listed: row.get(5)?,
+            })
         })?;
         rows.collect()
     }
@@ -212,8 +231,9 @@ impl Store {
         transaction.execute("DELETE FROM groups WHERE window = ?1", [window])?;
         for group in &arrangement.groups {
             transaction.execute(
-                "INSERT OR REPLACE INTO groups (id, window, name, color, collapsed) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![group.id, window, group.name, group.color as i64, group.collapsed],
+                "INSERT OR REPLACE INTO groups (id, window, name, color, collapsed, favorite, listed)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![group.id, window, group.name, group.color as i64, group.collapsed, group.favorite, group.listed],
             )?;
         }
         transaction.commit()
@@ -268,7 +288,7 @@ mod tests {
     fn groups_round_trip_and_follow_their_tabs() {
         let mut store = store();
         let window = store.start_window(|_| (), |_| true).unwrap();
-        let group = SavedGroup { id: 9, name: "Trabalho & casa".into(), color: 3, collapsed: true };
+        let group = SavedGroup { id: 9, name: "Trabalho & casa".into(), color: 3, collapsed: true, favorite: true, listed: true };
         let mut tabs = places(&[(1, 0), (2, 0)]);
         tabs[1].group = Some(9);
         let arrangement = Arrangement { tabs, groups: vec![group.clone()], active: 1 };
@@ -313,13 +333,17 @@ mod tests {
                 "CREATE TABLE tabs (id INTEGER PRIMARY KEY, window INTEGER NOT NULL, position INTEGER NOT NULL DEFAULT 0,
                  active INTEGER NOT NULL DEFAULT 0, caret INTEGER NOT NULL DEFAULT 0, path TEXT, encoding INTEGER NOT NULL,
                  eol INTEGER NOT NULL, mixed_eol INTEGER NOT NULL, modified_at INTEGER, size INTEGER, content TEXT);
-                 INSERT INTO tabs (id, window, encoding, eol, mixed_eol, content) VALUES (1, 1, 0, 0, 0, 'velho');",
+                 INSERT INTO tabs (id, window, encoding, eol, mixed_eol, content) VALUES (1, 1, 0, 0, 0, 'velho');
+                 CREATE TABLE groups (id INTEGER PRIMARY KEY, window INTEGER NOT NULL, name TEXT NOT NULL,
+                 color INTEGER NOT NULL, collapsed INTEGER NOT NULL);
+                 INSERT INTO groups VALUES (5, 1, 'velho', 0, 0);",
             )
             .unwrap();
         let store = Store::prepare(connection).unwrap();
         assert!(!store.tabs(1).unwrap()[0].preview);
         assert!(!store.tabs(1).unwrap()[0].markdown);
         assert_eq!(store.tabs(1).unwrap()[0].group, None);
+        assert!(!store.groups(1).unwrap()[0].favorite);
         // Abrir de novo não tenta criar a coluna outra vez.
         Store::prepare(store.connection).unwrap();
     }

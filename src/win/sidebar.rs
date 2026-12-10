@@ -1,6 +1,6 @@
-//! Barra lateral, à esquerda do editor: por enquanto só a seção "Favoritos", com os arquivos
-//! marcados como favoritos (botão direito numa aba). Pode ser escondida e ter a largura ajustada
-//! arrastando a borda direita.
+//! Barra lateral, à esquerda do editor: por enquanto só a seção "Favoritos", com os grupos de abas
+//! e os arquivos marcados como favoritos (botão direito no grupo ou na aba). Pode ser escondida e
+//! ter a largura ajustada arrastando a borda direita.
 
 use super::{layout, message, pathbar, scale, session, status_font, tabs, theme, wide, Ui, UI};
 use std::cell::{Cell, RefCell};
@@ -35,11 +35,22 @@ struct Favorite {
     missing: bool,
 }
 
+/// Linha da seção "Favoritos": primeiro os grupos, depois os arquivos.
+enum Row {
+    /// Grupo favorito; aberto (`listed`), é seguido pelas abas dele.
+    Group { id: i64, name: String, color: COLORREF, listed: bool, count: usize },
+    /// Aba de um grupo favorito: some da lista quando sai do grupo.
+    GroupTab { id: i64, name: String, color: COLORREF },
+    /// Índice em `FAVORITES`.
+    File(usize),
+}
+
 /// Parte da barra sob o mouse.
 #[derive(Clone, Copy, PartialEq)]
 enum Spot {
     Header,
-    Item(usize),
+    /// Índice em `rows()`.
+    Row(usize),
     /// Borda direita, que muda a largura.
     Edge,
 }
@@ -167,6 +178,24 @@ fn row_height(ui: Ui) -> i32 {
     scale(ui, 26)
 }
 
+/// As linhas da seção, montadas na hora a partir dos favoritos e das abas.
+fn rows() -> Vec<Row> {
+    if COLLAPSED.get() {
+        return Vec::new();
+    }
+    let mut rows = Vec::new();
+    for group in tabs::favorite_groups() {
+        let name = if group.name.is_empty() { "(sem nome)".to_owned() } else { group.name };
+        let (id, color, listed, count) = (group.id, group.color, group.listed, group.tabs.len());
+        rows.push(Row::Group { id, name, color, listed, count });
+        if listed {
+            rows.extend(group.tabs.into_iter().map(|(id, name)| Row::GroupTab { id, name, color }));
+        }
+    }
+    rows.extend((0..FAVORITES.with_borrow(Vec::len)).map(Row::File));
+    rows
+}
+
 /// Parte da barra no ponto (coordenadas da barra).
 unsafe fn spot_at(ui: Ui, x: i32, y: i32) -> Option<Spot> {
     let mut client: RECT = zeroed();
@@ -179,16 +208,13 @@ unsafe fn spot_at(ui: Ui, x: i32, y: i32) -> Option<Spot> {
     if y < header {
         return Some(Spot::Header);
     }
-    if COLLAPSED.get() {
-        return None;
-    }
     let index = ((y - header) / row_height(ui)) as usize;
-    (index < FAVORITES.with_borrow(Vec::len)).then_some(Spot::Item(index))
+    (index < rows().len()).then_some(Spot::Row(index))
 }
 
 /// Altura de todo o conteúdo, para limitar a rolagem.
 fn content_height(ui: Ui) -> i32 {
-    let rows = if COLLAPSED.get() { 0 } else { FAVORITES.with_borrow(Vec::len).max(2) as i32 };
+    let rows = if COLLAPSED.get() { 0 } else { rows().len().max(2) as i32 };
     header_height(ui) + rows * row_height(ui)
 }
 
@@ -282,7 +308,15 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                     scroll_by(ui, 0);
                     refresh();
                 }
-                Some(Spot::Item(index)) => open(ui, index),
+                Some(Spot::Row(index)) => match rows().get(index) {
+                    Some(&Row::Group { id, listed, .. }) => tabs::set_group_listed(ui, id, !listed),
+                    Some(&Row::GroupTab { id, .. }) => {
+                        tabs::go_to(ui, id);
+                        SetFocus(ui.view());
+                    }
+                    Some(&Row::File(file)) => open(ui, file),
+                    None => {}
+                },
                 _ => {}
             }
         }
@@ -291,8 +325,12 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             RESIZING.set(None);
         }
         WM_RBUTTONUP => {
-            if let Some(Spot::Item(index)) = spot_at(ui, x, y) {
-                item_menu(ui, index, x, y);
+            if let Some(Spot::Row(index)) = spot_at(ui, x, y) {
+                match rows().get(index) {
+                    Some(&Row::Group { id, .. }) => group_menu(ui, id, x, y),
+                    Some(&Row::File(file)) => item_menu(ui, file, x, y),
+                    _ => {}
+                }
             }
         }
         _ => return DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -323,6 +361,23 @@ unsafe fn open(ui: Ui, index: usize) {
     SetFocus(ui.view());
 }
 
+/// Mostra o menu sob o mouse e devolve o item escolhido (0 se nenhum).
+unsafe fn popup(ui: Ui, menu: HMENU, x: i32, y: i32) -> usize {
+    let mut point = POINT { x, y };
+    ClientToScreen(WINDOW.get(), &mut point);
+    let chosen = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD, point.x, point.y, 0, ui.main, null());
+    DestroyMenu(menu);
+    chosen as usize
+}
+
+unsafe fn group_menu(ui: Ui, group: i64, x: i32, y: i32) {
+    let menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING, REMOVE, w!("Remover dos favoritos"));
+    if popup(ui, menu, x, y) == REMOVE {
+        tabs::set_group_favorite(ui, group, false);
+    }
+}
+
 unsafe fn item_menu(ui: Ui, index: usize, x: i32, y: i32) {
     let Some(path) = path_of(index) else {
         return;
@@ -332,11 +387,7 @@ unsafe fn item_menu(ui: Ui, index: usize, x: i32, y: i32) {
     AppendMenuW(menu, MF_STRING, SHOW_IN_FOLDER, w!("Abrir pasta do arquivo"));
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
     AppendMenuW(menu, MF_STRING, REMOVE, w!("Remover dos favoritos"));
-    let mut point = POINT { x, y };
-    ClientToScreen(WINDOW.get(), &mut point);
-    let chosen = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD, point.x, point.y, 0, ui.main, null());
-    DestroyMenu(menu);
-    match chosen as usize {
+    match popup(ui, menu, x, y) {
         OPEN => open(ui, index),
         SHOW_IN_FOLDER => pathbar::show_in_folder(ui, &path),
         REMOVE => set_favorite(ui, &path, false),
@@ -381,45 +432,82 @@ unsafe fn paint(ui: Ui, hwnd: HWND, dc: HDC) {
     }
     let chevron = RECT { left: padding / 2, right: padding / 2 + scale(ui, 20), ..header };
     icon(if COLLAPSED.get() { "\u{E76C}" } else { "\u{E70D}" }, chevron, colors.bar_text);
-    let count = FAVORITES.with_borrow(Vec::len);
+    let count = FAVORITES.with_borrow(Vec::len) + tabs::favorite_groups().len();
     let title = if count > 0 { format!("FAVORITOS ({count})") } else { "FAVORITOS".to_owned() };
     text(&title, RECT { left: chevron.right + scale(ui, 4), ..header }, colors.bar_text, DT_LEFT | line);
     top = header.bottom;
 
     if !COLLAPSED.get() {
         let active = tabs::with(|tab| tab.path.clone());
+        let active_id = tabs::active_id();
         let row = row_height(ui);
-        FAVORITES.with_borrow(|list| {
-            if list.is_empty() {
-                let hint = RECT { left: padding, top: top + scale(ui, 4), right: edge - padding, bottom: client.bottom };
-                let tip = "Nenhum favorito. Clique com o botão direito numa aba e escolha Adicionar aos favoritos.";
-                text(tip, hint, colors.disabled, DT_LEFT | DT_WORDBREAK);
+        let rows = rows();
+        if rows.is_empty() {
+            let hint = RECT { left: padding, top: top + scale(ui, 4), right: edge - padding, bottom: client.bottom };
+            let tip = "Nenhum favorito. Clique com o botão direito numa aba ou num grupo e escolha Adicionar aos favoritos.";
+            text(tip, hint, colors.disabled, DT_LEFT | DT_WORDBREAK);
+        }
+        // Fundo da linha: a da aba ativa fica destacada, inclusive nos dois lugares em que ela
+        // pode aparecer (no grupo e entre os arquivos).
+        let background = |rect: &RECT, index: usize, current: bool| {
+            if current {
+                theme::fill(memory, rect, colors.background);
+            } else if hot == Some(Spot::Row(index)) {
+                theme::fill(memory, rect, colors.line);
             }
-            for (index, favorite) in list.iter().enumerate() {
+        };
+        // Nome e, mais apagado, um complemento (pasta ou quantidade de abas).
+        let name_and_note = |mut rect: RECT, name: &str, color: COLORREF, note: &str| {
+            let mut size: SIZE = zeroed();
+            let units: Vec<u16> = name.encode_utf16().collect();
+            GetTextExtentPoint32W(memory, units.as_ptr(), units.len() as i32, &mut size);
+            text(name, rect, color, DT_LEFT | line);
+            rect.left += size.cx + scale(ui, 8);
+            if rect.left < rect.right && !note.is_empty() {
+                text(note, rect, colors.disabled, DT_LEFT | line);
+            }
+        };
+        let star_at = |left: i32, rect: &RECT| RECT { left, right: left + scale(ui, 18), ..*rect };
+        FAVORITES.with_borrow(|list| {
+            for (index, item) in rows.iter().enumerate() {
                 let rect = RECT { left: 0, top, right: edge, bottom: top + row };
                 top += row;
                 if rect.bottom < 0 || rect.top > client.bottom {
                     continue;
                 }
+                let favorite = match *item {
+                    Row::Group { ref name, color, listed, count, .. } => {
+                        background(&rect, index, false);
+                        let chevron = RECT { left: padding / 2, right: padding / 2 + scale(ui, 20), ..rect };
+                        icon(if listed { "\u{E70D}" } else { "\u{E76C}" }, chevron, colors.bar_text);
+                        let star = star_at(chevron.right, &rect);
+                        icon("\u{E735}", star, theme::star());
+                        let tabs = if count == 1 { "1 aba".to_owned() } else { format!("{count} abas") };
+                        let room = RECT { left: star.right + scale(ui, 6), right: edge - padding, ..rect };
+                        name_and_note(room, name, color, &tabs);
+                        continue;
+                    }
+                    Row::GroupTab { id, ref name, color } => {
+                        let current = id == active_id;
+                        background(&rect, index, current);
+                        // Um traço da cor do grupo liga a aba a ele.
+                        let x = padding / 2 + scale(ui, 10);
+                        let mark = RECT { left: x, right: x + scale(ui, 2), top: rect.top + scale(ui, 3), bottom: rect.bottom - scale(ui, 3) };
+                        theme::fill(memory, &mark, color);
+                        let room = RECT { left: x + scale(ui, 30), right: edge - padding, ..rect };
+                        text(name, room, if current { colors.text } else { colors.bar_text }, DT_LEFT | line);
+                        continue;
+                    }
+                    Row::File(file) => &list[file],
+                };
                 let current = active.as_deref().is_some_and(|p| session::same_path(p, &favorite.path));
-                if current {
-                    theme::fill(memory, &rect, colors.background);
-                } else if hot == Some(Spot::Item(index)) {
-                    theme::fill(memory, &rect, colors.line);
-                }
+                background(&rect, index, current);
                 let star = RECT { left: padding + scale(ui, 4), right: padding + scale(ui, 22), ..rect };
                 icon("\u{E735}", star, if favorite.missing { colors.disabled } else { theme::star() });
                 let color = if favorite.missing { colors.disabled } else if current { colors.text } else { colors.bar_text };
-                let mut name_rect = RECT { left: star.right + scale(ui, 6), right: edge - padding, ..rect };
-                // Nome e, mais apagada, a pasta, para distinguir arquivos de mesmo nome.
-                let mut size: SIZE = zeroed();
-                let name: Vec<u16> = favorite.name.encode_utf16().collect();
-                GetTextExtentPoint32W(memory, name.as_ptr(), name.len() as i32, &mut size);
-                text(&favorite.name, name_rect, color, DT_LEFT | line);
-                name_rect.left += size.cx + scale(ui, 8);
-                if name_rect.left < name_rect.right && !favorite.folder.is_empty() {
-                    text(&favorite.folder, name_rect, colors.disabled, DT_LEFT | line);
-                }
+                // A pasta distingue arquivos de mesmo nome.
+                let room = RECT { left: star.right + scale(ui, 6), right: edge - padding, ..rect };
+                name_and_note(room, &favorite.name, color, &favorite.folder);
             }
         });
     }
