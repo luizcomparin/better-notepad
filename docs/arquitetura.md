@@ -12,6 +12,7 @@ main.rs → win::run
             │    ├─────── preview (um RichEdit por janela) ── markdown
             │    └─────── document (arquivos)
             ├─ image (imagens no texto) ── images, picture (GDI+), viewer (visualizador e miniatura)
+            ├─ sidebar (barra lateral, favoritos)
             └─ pathbar (caminho), toolbar (barra do Markdown) ── markup, find, goto, prompt, drop, print, theme
 ```
 
@@ -49,9 +50,18 @@ O estado da interface fica em `thread_local!`, perto de quem o usa. `Ui` é uma 
 **Barras no topo**, de cima para baixo: a do caminho (`pathbar`), a de abas, a de formatação do Markdown e a de busca. `layout` soma as alturas; `tabs::bottom` diz onde termina a de abas. Dentro de `tabs`, as coordenadas verticais contam a partir do começo da barra de abas (`strip_top`).
 
 **Barra do caminho** (`pathbar`)
+- O botão da ponta esquerda (ícone de menu) mostra ou esconde a barra lateral.
 - Mostra o caminho do arquivo da aba ativa, encurtado no meio quando não cabe. Aba sem arquivo mostra "Arquivo ainda não salvo", sem botão. Fica sempre à mostra, para a janela não pular ao trocar de aba.
 - O botão "Abrir pasta", e também Arquivo > Abrir pasta do arquivo, abre o Explorer com o arquivo selecionado. Se o arquivo ainda não existe (caminho novo ou excluído), abre só a pasta; sem a pasta, avisa.
 - Ela é redesenhada junto com o título (`update_title`), que já é chamado ao trocar de aba, abrir e salvar.
+
+**Barra lateral e favoritos** (`sidebar`)
+- Fica à esquerda, abaixo das barras do topo e acima da de status; a barra de busca e o editor começam depois dela. `sidebar::place` devolve a largura ocupada (0 se escondida), e `layout` desloca o resto. É uma janela filha, com desenho próprio, criada na primeira vez que aparece.
+- Mostra ou esconde: o botão na barra do caminho, Exibir > Barra lateral e Ctrl+Shift+B. A largura muda arrastando a borda direita, entre 140 e 600 px (a 96 dpi), e nunca passa de metade da janela. Visível, largura e seção recolhida ficam nas configurações (`sidebar`, `sidebar_width`, `favorites_collapsed`).
+- **Favoritos** são caminhos de arquivo, na ordem em que foram marcados, guardados como a lista de recentes: uma configuração (`favorites`) com um caminho por linha, comum a todas as janelas. Só abas com arquivo podem ser favoritas; um rascunho não tem caminho para voltar.
+- Marcar ou desmarcar: botão direito na aba, Arquivo > Favorito (marcado quando é) ou botão direito no item da barra ("Remover dos favoritos"). A aba de um favorito mostra uma estrela antes do nome.
+- **Na barra:** o título da seção (clique recolhe ou expande), e cada favorito com estrela, nome e, apagada, a pasta, para distinguir arquivos de mesmo nome. A aba ativa aparece destacada. Clique abre o arquivo numa aba, ou vai para a que já o mostra. Botão direito: abrir, abrir pasta do arquivo e remover.
+- `sidebar` guarda uma cópia da lista (`reload`), usada também pelas abas para a estrela. Ela é relida ao abrir, ao mudar um favorito e ao voltar para a janela (`WM_ACTIVATEAPP`), porque outra janela pode ter mudado a lista. O arquivo que não existe mais aparece apagado; clicar nele oferece removê-lo. Caminhos de rede não são consultados.
 
 **Barra de abas**
 - A roda do mouse só rola a barra, sem trocar de aba (pedido do usuário). A ativa pode sair de vista; trocar de aba ou redimensionar a janela a traz de volta.
@@ -94,7 +104,7 @@ O estado da interface fica em `thread_local!`, perto de quem o usa. `Ui` é uma 
 - O GDI+ (`picture`) só é carregado quando uma imagem é aberta, colada ou mostrada.
 
 **Teclado** (loop em `win::run`)
-- A ordem importa: teclas da barra de busca, roda sobre as abas, zoom com a roda, atalhos do app e, por fim, Tab entre os controles da barra.
+- A ordem importa: teclas da barra de busca, roda sobre as abas, roda sobre a barra lateral, zoom com a roda, atalhos do app e, por fim, Tab entre os controles da barra.
 
 **Salvar** (`win::save`)
 1. Compara o `Stamp` (data e tamanho) com o do disco; se mudou, pergunta antes de sobrescrever.

@@ -83,15 +83,11 @@ fn store(dir: &Path, name: &str, data: &[u8]) -> io::Result<PathBuf> {
 
 /// Copia para `dir`, a não ser que já esteja lá.
 fn copy_into(dir: &Path, source: &Path) -> io::Result<PathBuf> {
-    if source.parent().is_some_and(|parent| same_path(parent, dir)) {
+    if source.parent().is_some_and(|parent| session::same_path(parent, dir)) {
         return Ok(source.to_path_buf());
     }
     let name = source.file_name().ok_or(io::ErrorKind::InvalidInput)?.to_string_lossy();
     store(dir, &name, &std::fs::read(source)?)
-}
-
-fn same_path(a: &Path, b: &Path) -> bool {
-    a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
 }
 
 /// Copia as imagens e escreve um selo para cada uma em `position` (ou no lugar da seleção).
@@ -279,7 +275,7 @@ fn relocate(text: &str, old_base: Option<&Path>, base: &Path, app_folder: Option
             (written_path.clone(), in_app)
         } else {
             let old = old_base?;
-            (old.join(&written_path), !same_path(old, base))
+            (old.join(&written_path), !session::same_path(old, base))
         };
         if !far || !source.is_file() {
             return None;

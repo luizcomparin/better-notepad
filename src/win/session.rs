@@ -1,8 +1,8 @@
 //! Liga a janela ao banco: restaurar, salvar sozinho, configurações e conversa entre janelas.
 
 use super::editor::Font;
-use super::tabs;
 use super::theme::{self, Theme};
+use super::{sidebar, tabs};
 use super::{wide, Ui, FONT, WRAPPED, ZOOM};
 use crate::store::{Arrangement, SavedGroup, SavedTab, Store};
 use std::cell::{Cell, RefCell};
@@ -174,6 +174,35 @@ pub fn clear_recent() {
     set("recent", "");
 }
 
+// ---------- Favoritos ----------
+
+/// Na ordem em que foram marcados. Lidos sempre do banco, que é comum a todas as janelas.
+pub fn favorites() -> Vec<String> {
+    get("favorites").map_or_else(Vec::new, |list| list.lines().map(Into::into).collect())
+}
+
+pub fn set_favorite(path: &Path, on: bool) {
+    // Um caminho que não é Unicode válido não voltaria igual.
+    if let Some(path) = path.to_str() {
+        set("favorites", &with_favorite(favorites(), path, on).join("\n"));
+    }
+}
+
+fn with_favorite(mut list: Vec<String>, path: &str, on: bool) -> Vec<String> {
+    let present = list.iter().any(|other| same_path(Path::new(other), Path::new(path)));
+    if on && !present {
+        list.push(path.to_owned());
+    } else if !on {
+        list.retain(|other| !same_path(Path::new(other), Path::new(path)));
+    }
+    list
+}
+
+/// Caminhos do Windows não diferenciam maiúsculas.
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+}
+
 // ---------- Configurações ----------
 
 fn get(key: &str) -> Option<String> {
@@ -199,6 +228,8 @@ pub fn load_settings() {
     if let Some(font) = get("font").as_deref().and_then(parse_font) {
         FONT.set(font);
     }
+    let flag = |key| get(key).map(|v| v == "1");
+    sidebar::load_settings(flag("sidebar"), get("sidebar_width").and_then(|v| v.parse().ok()), flag("favorites_collapsed"));
 }
 
 pub fn save_settings() {
@@ -207,6 +238,10 @@ pub fn save_settings() {
     let theme = Theme::ALL.iter().position(|&t| t == theme::current()).unwrap_or(0);
     set("theme", &theme.to_string());
     set("font", &format_font(&FONT.get()));
+    let (shown, width, collapsed) = sidebar::settings();
+    set("sidebar", if shown { "1" } else { "0" });
+    set("sidebar_width", &width.to_string());
+    set("favorites_collapsed", if collapsed { "1" } else { "0" });
 }
 
 fn format_font(font: &Font) -> String {
@@ -290,6 +325,15 @@ pub fn absolute(arg: &OsStr) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn favorites_keep_their_order_and_ignore_case() {
+        let list = with_favorite(Vec::new(), "C:\\a.txt", true);
+        let list = with_favorite(list, "C:\\b.md", true);
+        assert_eq!(with_favorite(list.clone(), "c:\\A.TXT", true), list);
+        assert_eq!(with_favorite(list.clone(), "c:\\A.TXT", false), ["C:\\b.md"]);
+        assert_eq!(with_favorite(list.clone(), "C:\\c.txt", false), list);
+    }
 
     #[test]
     fn recent_files_move_to_the_top_without_repeating() {

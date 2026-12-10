@@ -23,6 +23,7 @@
 | Imagem no texto como selo (ícone e título), e não a imagem dentro da linha | O Scintilla só desenha texto, e não alteramos o código dele. O selo é o próprio `![título](caminho)` com partes invisíveis; a imagem aparece ao clicar (visualizador) ou ao parar o mouse (miniatura). Pedido do usuário |
 | Imagens copiadas para a pasta `imagens`, ao lado do arquivo, com caminho relativo | Escolha do usuário: a pasta pode ser copiada inteira, e o Markdown abre igual no GitHub e no VS Code. Também nos `.txt`, onde outros programas mostram o texto da referência |
 | GDI+ para ler e gravar imagens, e não o WIC | O GDI+ tem funções C comuns; o WIC exigiria declarar interfaces COM à mão. Vem no Windows e é carregado sob demanda. O preço: não lê WebP nem HEIC |
+| Barra lateral desenhada à mão numa janela filha, e não uma lista do Windows (ListView, TreeView) | Segue o tema escuro e cabe no mesmo estilo das outras barras. Favoritos guardados como os recentes (uma configuração), sem tabela nova, porque são poucos caminhos |
 | Instalação por um script PowerShell, por usuário (`HKCU`), e não um instalador (MSI, Inno Setup) nem atualização automática | O usuário compila do código: atualizar é rodar o script de novo. Sem administrador, sem ferramenta extra e sem publicar versões. Escolha do usuário |
 | Gravar no próprio arquivo, sem arquivo temporário | Preserva permissões e links. O espaço é reservado antes, para disco cheio não destruir o conteúdo |
 
@@ -78,6 +79,9 @@
 - `LoadImageW` recebe o número do ícone como ponteiro, com `without_provenance(1)`. Trocar por `ptr::dangling::<u16>()`, como o clippy sugere para `1 as *const u16`, daria 2 e quebraria o ícone.
 - **"Acesso negado" ao compilar em release:** o usuário está com o app aberto. Não o feche: mova `target/release/better-notepad.exe` para outra pasta (o Windows permite mover um `.exe` em uso) e compile de novo.
 - Compilar exige o Build Tools da Microsoft, com o componente de C++ e o SDK do Windows.
+
+- **`WM_MOUSELEAVE` está em `Win32::UI::Controls`,** não em `WindowsAndMessaging`. Sem o `use`, o nome num `match` vira uma variável que captura tudo, e os braços seguintes nunca rodam (o compilador só avisa com "unreachable pattern").
+- **Janela filha com desenho próprio precisa tratar `WM_PRINTCLIENT`,** senão sai em branco em capturas com `PrintWindow`. A barra lateral trata.
 
 ## Instalação
 

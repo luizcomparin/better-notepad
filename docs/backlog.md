@@ -10,7 +10,8 @@ Pedido pelo usuário para registrar e fazer depois: nada no momento.
 
 Implementado, mas nunca testado no app real:
 
-- Instalação: o atalho do Menu Iniciar e desinstalar pelas Configurações. Foram vistos: o registro gravado, a cópia instalada, a atualização com o app aberto (numa pasta de teste) e, pelo usuário, abrir um `.txt` com duplo clique depois de escolher o app como padrão.
+- Instalação: desinstalar pelas Configurações. Foram vistos: o registro gravado, a cópia instalada, a atualização com o app aberto (numa pasta de teste) e, pelo usuário, abrir um `.txt` com duplo clique e o atalho do Menu Iniciar.
+- Barra lateral: clicar num favorito, o menu de botão direito dele e da aba, arrastar a borda para mudar a largura, recolher a seção, rolar com a roda e o aviso de arquivo que sumiu. Foram vistos, por comandos enviados ao app: marcar dois arquivos, as estrelas nas abas, a lista com a aba ativa destacada e esconder e mostrar a barra.
 
 - Janelas de abrir, salvar como, fonte, imprimir e configurar página.
 - Na barra de abas: "×", botão do meio e rolagem com touchpad.
@@ -29,6 +30,7 @@ Implementado, mas nunca testado no app real:
 
 ## Limitações conhecidas
 
+- Favoritos não podem ser reordenados, e uma janela em segundo plano só vê favoritos mudados por outra quando volta a ser ativada.
 - Sem atualização automática: o app só muda quando `instalar.ps1` roda de novo. O `.exe` não é assinado.
 
 - No tema escuro, avisos e diálogos (abrir, fonte, imprimir, ir para linha) continuam claros.

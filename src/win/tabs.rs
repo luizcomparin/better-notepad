@@ -8,6 +8,7 @@ use super::pathbar;
 use super::preview;
 use super::prompt;
 use super::session;
+use super::sidebar;
 use super::theme;
 use super::viewer;
 use super::{confirm_discard, layout, message, scale, send, update_title, wide, Ui, WRAPPED};
@@ -269,15 +270,19 @@ struct Label {
     modified: bool,
     /// Só nas abas de Markdown: se estão mostrando o texto formatado.
     preview: Option<bool>,
+    /// O arquivo está nos favoritos: aparece uma estrela.
+    favorite: bool,
 }
 
 unsafe fn labels() -> Vec<Label> {
     let tabs: Vec<_> = TABS.with_borrow(|tabs| {
         let drafted = |t: &Tab| t.pending.as_ref().is_some_and(|p| p.content.is_some());
-        tabs.iter().map(|t| (t.name(), t.edit, drafted(t), t.is_markdown().then_some(t.preview))).collect()
+        let favorite = |t: &Tab| t.path.as_deref().is_some_and(sidebar::is_favorite);
+        tabs.iter().map(|t| (t.name(), t.edit, drafted(t), t.is_markdown().then_some(t.preview), favorite(t))).collect()
     });
     let modified = |edit: HWND| !edit.is_null() && unsafe { editor::is_modified(edit) };
-    let label = |(name, edit, drafted, preview)| Label { name, modified: drafted || modified(edit), preview };
+    let label =
+        |(name, edit, drafted, preview, favorite)| Label { name, modified: drafted || modified(edit), preview, favorite };
     tabs.into_iter().map(label).collect()
 }
 
@@ -901,6 +906,7 @@ const RENAME_GROUP: usize = 1004;
 const NEW_TAB_IN_GROUP: usize = 1005;
 const UNGROUP: usize = 1006;
 const CLOSE_GROUP: usize = 1007;
+const FAVORITE: usize = 1008;
 /// + índice em `theme::GROUP_COLORS`.
 const GROUP_COLOR: usize = 1100;
 /// + índice na lista de grupos do menu.
@@ -917,10 +923,15 @@ unsafe fn popup(ui: Ui, menu: HMENU, x: i32, y: i32) -> usize {
 
 /// Botão direito numa aba.
 unsafe fn tab_menu(ui: Ui, index: usize, x: i32, y: i32) {
-    let (id, group) = TABS.with_borrow(|tabs| (tabs[index].id, tabs[index].group));
+    let (id, group, path) = TABS.with_borrow(|tabs| (tabs[index].id, tabs[index].group, tabs[index].path.clone()));
     let others: Vec<(i64, String)> =
         GROUPS.with_borrow(|groups| groups.iter().filter(|g| Some(g.id) != group).map(|g| (g.id, g.name.clone())).collect());
     let menu = CreatePopupMenu();
+    // Só arquivos salvos podem ser favoritos: um rascunho não tem caminho para voltar.
+    let favorite = path.as_deref().is_some_and(sidebar::is_favorite);
+    let label = if favorite { w!("Remover dos favoritos") } else { w!("Adicionar aos favoritos") };
+    AppendMenuW(menu, MF_STRING | if path.is_some() { MF_ENABLED } else { MF_GRAYED }, FAVORITE, label);
+    AppendMenuW(menu, MF_SEPARATOR, 0, null());
     AppendMenuW(menu, MF_STRING, NEW_GROUP, w!("Novo grupo com esta aba..."));
     if !others.is_empty() {
         let submenu = CreatePopupMenu();
@@ -935,6 +946,11 @@ unsafe fn tab_menu(ui: Ui, index: usize, x: i32, y: i32) {
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
     AppendMenuW(menu, MF_STRING, CLOSE_TAB, w!("Fechar aba"));
     match popup(ui, menu, x, y) {
+        FAVORITE => {
+            if let Some(path) = &path {
+                sidebar::set_favorite(ui, path, !favorite);
+            }
+        }
         NEW_GROUP => new_group(ui, id),
         LEAVE_GROUP => move_tab(ui, id, None),
         CLOSE_TAB => {
@@ -1476,7 +1492,7 @@ pub unsafe fn paint(ui: Ui, dc: HDC) {
         }
         match item.kind {
             Kind::Tab(index) => {
-                let Label { name, modified, preview } = &labels[index];
+                let Label { name, modified, preview, favorite } = &labels[index];
                 let active = index == ACTIVE.get();
                 if active {
                     theme::fill(memory, &rect, colors.background);
@@ -1493,7 +1509,15 @@ pub unsafe fn paint(ui: Ui, dc: HDC) {
                     text(icon, RECT { left: name_end, right: close, ..rect }, color, DT_CENTER);
                     SelectObject(memory, old);
                 }
-                text(&name, RECT { left: left + scale(ui, 10), right: name_end, ..rect }, color, DT_LEFT);
+                let mut name_start = left + scale(ui, 10);
+                if *favorite {
+                    let star = RECT { left: name_start - scale(ui, 2), right: name_start + scale(ui, 14), ..rect };
+                    let old = SelectObject(memory, icons);
+                    text("\u{E735}", star, theme::star(), DT_CENTER);
+                    SelectObject(memory, old);
+                    name_start = star.right + scale(ui, 3);
+                }
+                text(&name, RECT { left: name_start, right: name_end, ..rect }, color, DT_LEFT);
                 text("×", RECT { left: close, ..rect }, color, DT_CENTER);
             }
             Kind::Pill(id) => {

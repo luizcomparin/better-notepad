@@ -122,13 +122,13 @@ unsafe fn close(ui: Ui) {
 }
 
 /// Posiciona a barra e seus controles.
-pub unsafe fn place(ui: Ui, top: i32, width: i32) {
+pub unsafe fn place(ui: Ui, left: i32, top: i32, width: i32) {
     if MODE.get() == Mode::Hidden {
         return;
     }
     let bar = BAR.get();
     let px = |value| scale(ui, value);
-    MoveWindow(bar, 0, top, width, height(ui), 1);
+    MoveWindow(bar, left, top, width, height(ui), 1);
     let old = FONT.replace(status_font(ui));
     let set = |id: u16, x: i32, y: i32, w: i32, h: i32| unsafe {
         let item = control(id);

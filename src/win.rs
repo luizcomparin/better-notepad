@@ -12,6 +12,7 @@ mod preview;
 mod print;
 mod prompt;
 mod session;
+mod sidebar;
 mod tabs;
 mod theme;
 mod toolbar;
@@ -62,6 +63,7 @@ const RELOAD: u16 = 112;
 const CLEAR_RECENT: u16 = 113;
 const NEW_MARKDOWN: u16 = 114;
 const OPEN_FOLDER: u16 = 115;
+const FAVORITE: u16 = 116;
 const RECENT: u16 = 120; // + índice em session::recent()
 const UNDO: u16 = 200;
 const REDO: u16 = 201;
@@ -98,6 +100,7 @@ const ZOOM_IN: u16 = 400;
 const ZOOM_OUT: u16 = 401;
 const ZOOM_RESET: u16 = 402;
 const PREVIEW: u16 = 403;
+const SIDEBAR: u16 = 404;
 const THEME: u16 = 410; // + índice em Theme::ALL
 // Formatação do Markdown, de MD_BOLD a MD_RULE.
 const MD_BOLD: u16 = 500;
@@ -164,6 +167,7 @@ pub fn run() {
         }
         let mut database = session::start();
         session::load_settings();
+        sidebar::reload();
         // Uma segunda janela não deve cobrir exatamente a primeira.
         let saved_rect = if session::others_alive() { None } else { session::window_rect() };
 
@@ -270,6 +274,7 @@ pub fn run() {
             key(FCONTROL, VK_SUBTRACT, ZOOM_OUT),
             key(FCONTROL, b'0' as u16, ZOOM_RESET),
             key(FCONTROL | FSHIFT, b'V' as u16, PREVIEW),
+            key(FCONTROL | FSHIFT, b'B' as u16, SIDEBAR),
             key(FCONTROL, VK_NUMPAD0, ZOOM_RESET),
         ];
         let table = CreateAcceleratorTableW(accels.as_ptr(), accels.len() as i32);
@@ -277,6 +282,7 @@ pub fn run() {
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             let handled = find::key(ui, &msg)
                 || tabs::wheel(ui, &msg)
+                || sidebar::wheel(&msg)
                 || wheel_zoom(ui, &msg)
                 || TranslateAcceleratorW(main, table, &msg) != 0
                 || find::navigate(&msg);
@@ -385,7 +391,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_TIMER if wparam == preview::RENDER_TIMER => preview::render(ui),
         WM_TIMER if wparam == DISK_TIMER => tabs::check_disk(ui, true),
         // Voltando de outro programa, que pode ter mexido no arquivo.
-        WM_ACTIVATEAPP if wparam != 0 => tabs::check_disk(ui, false),
+        WM_ACTIVATEAPP if wparam != 0 => {
+            // Outra janela pode ter mudado os favoritos.
+            sidebar::reload();
+            InvalidateRect(ui.main, null(), 0);
+            tabs::check_disk(ui, false);
+        }
         WM_ACTIVATEAPP => viewer::hide_thumbnail(),
         image::WM_SHOW_IMAGE => image::show(ui, wparam as HWND, lparam),
         image::WM_INSERT_IMAGES => {
@@ -474,6 +485,8 @@ unsafe fn command(ui: Ui, id: u16) {
         REOPEN_TAB => tabs::reopen_closed(ui),
         RELOAD => reload(ui),
         OPEN_FOLDER => pathbar::open_folder(ui),
+        FAVORITE => sidebar::toggle_active(ui),
+        SIDEBAR => sidebar::toggle(ui),
         CLEAR_RECENT => session::clear_recent(),
         RECENT..UNDO => open_recent(ui, (id - RECENT) as usize),
         NEXT_TAB => tabs::cycle(ui, true),
@@ -791,10 +804,11 @@ unsafe fn layout(ui: Ui) {
     let status = status_rect(ui);
     let bars = tabs::bottom(ui) + toolbar::height(ui);
     toolbar::place(ui);
-    find::place(ui, bars, status.right);
+    let side = sidebar::place(ui, bars, status.top);
+    find::place(ui, side, bars, status.right - side);
     let top = bars + find::height(ui);
-    MoveWindow(ui.edit(), 0, top, status.right, (status.top - top).max(0), 1);
-    let view = RECT { left: 0, top, right: status.right, bottom: status.top.max(top) };
+    MoveWindow(ui.edit(), side, top, status.right - side, (status.top - top).max(0), 1);
+    let view = RECT { left: side, top, right: status.right, bottom: status.top.max(top) };
     preview::place(ui, view);
     viewer::place(view);
     editor::set_margin(ui.edit(), scale(ui, 6));
@@ -845,6 +859,8 @@ unsafe fn update_title(ui: Ui) {
     let mark = if editor::is_modified(ui.edit()) { "*" } else { "" };
     SetWindowTextW(ui.main, wide(&format!("{mark}{} - {APP_NAME}", tabs::with(|tab| tab.name()))).as_ptr());
     InvalidateRect(ui.main, null(), 0);
+    // A aba ativa aparece destacada entre os favoritos.
+    sidebar::refresh();
 }
 
 unsafe fn update_status(ui: Ui) {
@@ -951,6 +967,7 @@ unsafe fn create_menu() -> (HMENU, HMENU, HMENU) {
     let recent = popup(file, "Abrir r&ecente");
     item(file, RELOAD, "Recarregar do &disco");
     item(file, OPEN_FOLDER, "Abrir &pasta do arquivo");
+    item(file, FAVORITE, "&Favorito");
     item(file, SAVE, "&Salvar\tCtrl+S");
     item(file, SAVE_AS, "Salvar &como...\tCtrl+Shift+S");
     separator(file);
@@ -1038,6 +1055,7 @@ unsafe fn create_menu() -> (HMENU, HMENU, HMENU) {
     item(zoom, ZOOM_OUT, "&Reduzir\tCtrl+-");
     item(zoom, ZOOM_RESET, "Restaurar &padrão\tCtrl+0");
     item(view, PREVIEW, "Visão &formatada (Markdown)\tCtrl+Shift+V");
+    item(view, SIDEBAR, "Barra &lateral\tCtrl+Shift+B");
     let themes = popup(view, "&Tema");
     for (id, theme) in (THEME..).zip(Theme::ALL) {
         item(themes, id, theme.label());
@@ -1086,6 +1104,10 @@ unsafe fn update_menu(ui: Ui, menu: HMENU) {
     enable(REOPEN_TAB, tabs::can_reopen());
     enable(RELOAD, tabs::with(|tab| tab.path.is_some()));
     enable(OPEN_FOLDER, tabs::with(|tab| tab.path.is_some()));
+    let path = tabs::with(|tab| tab.path.clone());
+    enable(FAVORITE, path.is_some());
+    check(FAVORITE, path.as_deref().is_some_and(sidebar::is_favorite));
+    check(SIDEBAR, sidebar::is_shown());
     check(WRAP, WRAPPED.get());
     for (id, theme) in (THEME..).zip(Theme::ALL) {
         check(id, theme == theme::current());

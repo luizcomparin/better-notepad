@@ -181,6 +181,11 @@ pub const GROUP_COLORS: [(&str, COLORREF, COLORREF); 8] = [
 ];
 
 /// Cor do grupo no tema atual. Um índice desconhecido (de uma versão mais nova) vira cinza.
+/// Estrela dos favoritos (dourada; COLORREF é 0xBBGGRR).
+pub fn star() -> COLORREF {
+    if DARK.get() { 0x18C5F5 } else { 0x08A0E3 }
+}
+
 pub fn group_color(index: usize) -> COLORREF {
     let (_, light, dark) = GROUP_COLORS.get(index).copied().unwrap_or(GROUP_COLORS[0]);
     if DARK.get() { dark } else { light }
