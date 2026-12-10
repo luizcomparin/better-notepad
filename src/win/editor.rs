@@ -823,11 +823,25 @@ mod tests {
 
     /// Editor invisível, destruído junto com a thread do teste.
     unsafe fn editor(text: &str) -> HWND {
+        release_modifiers();
         let edit = create(null_mut(), WS_POPUP);
         assert!(!edit.is_null());
         set_style(edit, &Font::default(), 100, &EditorColors::default());
         set_text(edit, text);
         edit
+    }
+
+    /// Teclas simuladas leem Ctrl, Shift e Alt do teclado de verdade (`GetKeyState`), aqui e no
+    /// Scintilla. Um Ctrl preso no Windows transformava Delete em Ctrl+Delete e o teste falhava.
+    /// Soltá-los no estado desta thread não mexe no teclado do usuário.
+    unsafe fn release_modifiers() {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardState, SetKeyboardState, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT};
+        let mut keys = [0u8; 256];
+        GetKeyboardState(keys.as_mut_ptr());
+        for key in [VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL, VK_MENU, VK_LMENU, VK_RMENU] {
+            keys[key as usize] = 0;
+        }
+        SetKeyboardState(keys.as_ptr());
     }
 
     unsafe fn undo(edit: HWND) -> String {
