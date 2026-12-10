@@ -43,6 +43,8 @@ pub struct SavedGroup {
     pub listed: bool,
     /// Ordem das abas na barra lateral (ids), independente da barra de abas.
     pub order: Vec<i64>,
+    /// Posição do grupo entre os grupos favoritos da barra lateral (menor vem antes).
+    pub rank: i64,
 }
 
 /// Lugar de cada aba na janela.
@@ -115,6 +117,9 @@ impl Store {
         }
         if !columns.iter().any(|c| c == "sidebar_order") {
             connection.execute("ALTER TABLE groups ADD COLUMN sidebar_order TEXT NOT NULL DEFAULT ''", [])?;
+        }
+        if !columns.iter().any(|c| c == "sidebar_rank") {
+            connection.execute("ALTER TABLE groups ADD COLUMN sidebar_rank INTEGER NOT NULL DEFAULT 0", [])?;
         }
         Ok(Store { connection })
     }
@@ -189,7 +194,7 @@ impl Store {
 
     pub fn groups(&self, window: i64) -> Result<Vec<SavedGroup>> {
         let mut statement =
-            self.connection.prepare("SELECT id, name, color, collapsed, favorite, listed, sidebar_order FROM groups WHERE window = ?1 ORDER BY id")?;
+            self.connection.prepare("SELECT id, name, color, collapsed, favorite, listed, sidebar_order, sidebar_rank FROM groups WHERE window = ?1 ORDER BY id")?;
         let rows = statement.query_map([window], |row| {
             Ok(SavedGroup {
                 id: row.get(0)?,
@@ -199,6 +204,7 @@ impl Store {
                 favorite: row.get(4)?,
                 listed: row.get(5)?,
                 order: row.get::<_, String>(6)?.split(',').filter_map(|id| id.parse().ok()).collect(),
+                rank: row.get(7)?,
             })
         })?;
         rows.collect()
@@ -237,8 +243,8 @@ impl Store {
         transaction.execute("DELETE FROM groups WHERE window = ?1", [window])?;
         for group in &arrangement.groups {
             transaction.execute(
-                "INSERT OR REPLACE INTO groups (id, window, name, color, collapsed, favorite, listed, sidebar_order)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT OR REPLACE INTO groups (id, window, name, color, collapsed, favorite, listed, sidebar_order, sidebar_rank)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     group.id,
                     window,
@@ -248,6 +254,7 @@ impl Store {
                     group.favorite,
                     group.listed,
                     group.order.iter().map(i64::to_string).collect::<Vec<_>>().join(","),
+                    group.rank,
                 ],
             )?;
         }
@@ -303,7 +310,7 @@ mod tests {
     fn groups_round_trip_and_follow_their_tabs() {
         let mut store = store();
         let window = store.start_window(|_| (), |_| true).unwrap();
-        let group = SavedGroup { id: 9, name: "Trabalho & casa".into(), color: 3, collapsed: true, favorite: true, listed: true, order: vec![2, 1] };
+        let group = SavedGroup { id: 9, name: "Trabalho & casa".into(), color: 3, collapsed: true, favorite: true, listed: true, order: vec![2, 1], rank: 5 };
         let mut tabs = places(&[(1, 0), (2, 0)]);
         tabs[1].group = Some(9);
         let arrangement = Arrangement { tabs, groups: vec![group.clone()], active: 1 };

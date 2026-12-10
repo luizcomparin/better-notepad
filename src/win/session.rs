@@ -202,6 +202,24 @@ pub fn moved<T>(mut list: Vec<T>, from: usize, to: usize) -> Vec<T> {
     list
 }
 
+/// Põe o arquivo nos favoritos na posição `at` (contada na lista de agora), ou o leva para lá.
+pub fn set_favorite_at(path: &Path, at: usize) {
+    if let Some(path) = path.to_str() {
+        set("favorites", &with_favorite_at(favorites(), path, at).join("\n"));
+    }
+}
+
+fn with_favorite_at(mut list: Vec<String>, path: &str, mut at: usize) -> Vec<String> {
+    if let Some(index) = list.iter().position(|other| same_path(Path::new(other), Path::new(path))) {
+        list.remove(index);
+        if index < at {
+            at -= 1;
+        }
+    }
+    list.insert(at.min(list.len()), path.to_owned());
+    list
+}
+
 fn with_favorite(mut list: Vec<String>, path: &str, on: bool) -> Vec<String> {
     let present = list.iter().any(|other| same_path(Path::new(other), Path::new(path)));
     if on && !present {
@@ -218,6 +236,8 @@ pub struct ClosedGroup {
     pub name: String,
     /// Índice em `theme::GROUP_COLORS`.
     pub color: usize,
+    /// Posição entre os grupos favoritos da barra lateral, a mesma que tinha aberto.
+    pub rank: i64,
     pub paths: Vec<String>,
 }
 
@@ -234,6 +254,17 @@ pub fn add_closed_group(group: ClosedGroup) {
     set("closed_groups", &format_closed(&list));
 }
 
+/// Muda a posição dos grupos fechados (índice e nova posição) na barra lateral.
+pub fn set_closed_ranks(ranks: &[(usize, i64)]) {
+    let mut list = closed_groups();
+    for &(index, rank) in ranks {
+        if let Some(group) = list.get_mut(index) {
+            group.rank = rank;
+        }
+    }
+    set("closed_groups", &format_closed(&list));
+}
+
 pub fn remove_closed_group(index: usize) {
     let mut list = closed_groups();
     if index < list.len() {
@@ -242,22 +273,28 @@ pub fn remove_closed_group(index: usize) {
     }
 }
 
-/// Um grupo por linha: nome, cor e caminhos, separados por tabulação. Caminhos do Windows não
-/// podem ter tabulação nem quebra de linha; no nome, elas viram espaço.
+/// Um grupo por linha: nome, cor, posição e caminhos, separados por tabulação. Caminhos do Windows
+/// não podem ter tabulação nem quebra de linha; no nome, elas viram espaço.
 fn format_closed(list: &[ClosedGroup]) -> String {
     let line = |g: &ClosedGroup| {
         let name = g.name.replace(['\t', '\n', '\r'], " ");
-        [name, g.color.to_string()].into_iter().chain(g.paths.iter().cloned()).collect::<Vec<_>>().join("\t")
+        let fields = [name, g.color.to_string(), g.rank.to_string()];
+        fields.into_iter().chain(g.paths.iter().cloned()).collect::<Vec<_>>().join("\t")
     };
     list.iter().map(line).collect::<Vec<_>>().join("\n")
 }
 
 fn parse_closed(text: &str) -> Vec<ClosedGroup> {
     let group = |line: &str| {
-        let mut parts = line.split('\t');
+        let mut parts = line.split('\t').peekable();
         let name = parts.next()?.to_owned();
         let color = parts.next()?.parse().ok()?;
-        Some(ClosedGroup { name, color, paths: parts.map(Into::into).collect() })
+        // A posição veio depois: nas linhas antigas, o terceiro campo já é um caminho, que nunca é um número.
+        let rank = parts.peek().and_then(|p| p.parse().ok());
+        if rank.is_some() {
+            parts.next();
+        }
+        Some(ClosedGroup { name, color, rank: rank.unwrap_or(0), paths: parts.map(Into::into).collect() })
     };
     text.lines().filter_map(group).collect()
 }
@@ -401,14 +438,27 @@ mod tests {
     #[test]
     fn closed_groups_round_trip() {
         let list = vec![
-            ClosedGroup { name: "Trabalho\tcasa".into(), color: 3, paths: vec!["C:\\a b.txt".into(), "D:\\c.md".into()] },
-            ClosedGroup { name: String::new(), color: 0, paths: vec!["C:\\x.txt".into()] },
+            ClosedGroup { name: "Trabalho\tcasa".into(), color: 3, rank: 7, paths: vec!["C:\\a b.txt".into(), "D:\\c.md".into()] },
+            ClosedGroup { name: String::new(), color: 0, rank: -1, paths: vec!["C:\\x.txt".into()] },
         ];
         let back = parse_closed(&format_closed(&list));
         assert_eq!(back[0].name, "Trabalho casa");
         assert_eq!(back[0].paths, list[0].paths);
         assert_eq!(back[1], list[1]);
         assert!(parse_closed("").is_empty());
+        // Linha gravada antes de existir a posição.
+        let old = parse_closed("Velho\t2\tC:\\a.txt");
+        assert_eq!(old, [ClosedGroup { name: "Velho".into(), color: 2, rank: 0, paths: vec!["C:\\a.txt".into()] }]);
+    }
+
+    #[test]
+    fn favorite_can_be_put_at_a_position() {
+        let list: Vec<String> = ["a", "b", "c"].map(Into::into).to_vec();
+        assert_eq!(with_favorite_at(list.clone(), "x", 1), ["a", "x", "b", "c"]);
+        assert_eq!(with_favorite_at(list.clone(), "x", 9), ["a", "b", "c", "x"]);
+        // Já favorito: muda de lugar. A posição é contada antes de tirá-lo.
+        assert_eq!(with_favorite_at(list.clone(), "A", 3), ["b", "c", "A"]);
+        assert_eq!(with_favorite_at(list, "c", 0), ["c", "a", "b"]);
     }
 
     #[test]

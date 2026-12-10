@@ -202,68 +202,194 @@ fn rows() -> Vec<Row> {
     if COLLAPSED.get() {
         return Vec::new();
     }
-    let mut rows = Vec::new();
+    // Grupos abertos e fechados, juntos, na ordem escolhida pelo usuário (`rank`).
+    let mut units: Vec<(i64, Vec<Row>)> = Vec::new();
     for group in tabs::favorite_groups() {
         let name = if group.name.is_empty() { "(sem nome)".to_owned() } else { group.name };
         let (id, color, listed, count) = (group.id, group.color, group.listed, group.tabs.len());
-        rows.push(Row::Group { id, name, color, listed, count });
+        let mut unit = vec![Row::Group { id, name, color, listed, count }];
         if listed {
             let tab = |t: tabs::GroupTab| Row::GroupTab { id: t.id, group: id, name: t.name, color, path: t.path };
-            rows.extend(group.tabs.into_iter().map(tab));
+            unit.extend(group.tabs.into_iter().map(tab));
         }
+        units.push((group.rank, unit));
     }
     CLOSED.with_borrow(|closed| {
         for (index, group) in closed.iter().enumerate() {
             let name = if group.name.is_empty() { "(sem nome)".to_owned() } else { group.name.clone() };
-            rows.push(Row::Closed { index, name, count: group.paths.len() });
+            units.push((group.rank, vec![Row::Closed { index, name, count: group.paths.len() }]));
         }
     });
+    units.sort_by_key(|unit| unit.0);
+    let mut rows: Vec<Row> = units.into_iter().flat_map(|unit| unit.1).collect();
     rows.extend((0..FAVORITES.with_borrow(Vec::len)).map(Row::File));
     rows
 }
 
-/// Linhas que podem trocar de lugar com a do índice: os arquivos entre si e as abas de um grupo
-/// dentro do grupo. Devolve a primeira e a última do bloco.
-fn block(rows: &[Row], index: usize) -> Option<(usize, usize)> {
-    let same = |row: &Row| match (&rows[index], row) {
-        (Row::File(_), Row::File(_)) => true,
-        (Row::GroupTab { group: a, .. }, Row::GroupTab { group: b, .. }) => a == b,
-        _ => false,
-    };
-    if !same(&rows[index]) {
-        return None;
+// ---------- Arrastar para reordenar ----------
+
+/// Para onde a linha arrastada vai.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Target {
+    /// Entre os grupos, nesta posição (0 a n).
+    GroupAt(usize),
+    /// Dentro do grupo, nesta posição da barra lateral.
+    InGroup { group: i64, at: usize },
+    /// Entre os arquivos, nesta posição.
+    Files(usize),
+}
+
+/// Lugar onde a linha arrastada pode cair. `quarter`: altura em quartos de linha, contada do
+/// começo da lista (4 é a divisa entre a primeira e a segunda linha).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Slot {
+    quarter: i32,
+    target: Target,
+    /// Dentro de um grupo aberto: a marca fica recuada.
+    indent: bool,
+    /// Grupo fechado na lista: a linha dele fica marcada, e a aba vai para o fim do grupo.
+    onto: Option<usize>,
+}
+
+/// Os lugares em que a linha `dragged` pode cair. Grupos só trocam de lugar com grupos. Abas e
+/// arquivos vão para qualquer grupo aberto ou para os arquivos (as abas sem arquivo, não).
+fn slots(rows: &[Row], dragged: usize) -> Vec<Slot> {
+    let slot = |quarter, target| Slot { quarter, target, indent: false, onto: None };
+    let first_file = rows.iter().position(|r| matches!(r, Row::File(_))).unwrap_or(rows.len());
+    let mut slots = Vec::new();
+    match &rows[dragged] {
+        Row::Group { .. } | Row::Closed { .. } => {
+            let starts = rows.iter().enumerate().filter(|(_, r)| matches!(r, Row::Group { .. } | Row::Closed { .. }));
+            for (k, (start, _)) in starts.enumerate() {
+                slots.push(slot(4 * start as i32, Target::GroupAt(k)));
+            }
+            slots.push(slot(4 * first_file as i32, Target::GroupAt(slots.len())));
+        }
+        Row::GroupTab { .. } | Row::File(_) => {
+            for (i, row) in rows.iter().enumerate() {
+                let Row::Group { id, listed, count, .. } = *row else {
+                    continue;
+                };
+                if listed {
+                    for at in 0..=count {
+                        let boundary = 4 * (i + 1 + at) as i32;
+                        // A última divisa do grupo é também a da linha seguinte: fica um pouco acima.
+                        let quarter = if at == count { boundary - 1 } else { boundary };
+                        slots.push(Slot { indent: true, ..slot(quarter, Target::InGroup { group: id, at }) });
+                    }
+                } else {
+                    slots.push(Slot { onto: Some(i), ..slot(4 * i as i32 + 2, Target::InGroup { group: id, at: count }) });
+                }
+            }
+            let has_path = !matches!(&rows[dragged], Row::GroupTab { path: None, .. });
+            if has_path {
+                let files = rows.len() - first_file;
+                for k in 0..=files {
+                    let boundary = 4 * (first_file + k) as i32;
+                    slots.push(slot(if k == 0 { boundary + 1 } else { boundary }, Target::Files(k)));
+                }
+            }
+        }
     }
-    let first = (0..=index).rev().take_while(|&i| same(&rows[i])).last()?;
-    let last = (index..rows.len()).take_while(|&i| same(&rows[i])).last()?;
-    Some((first, last))
+    slots
 }
 
-/// Onde a linha arrastada cairia: primeira linha do bloco e posição dentro dele (0 a n).
-fn drop_slot(ui: Ui, rows: &[Row], drag: Drag) -> Option<(usize, usize)> {
-    let (first, last) = block(rows, drag.row)?;
-    let row = row_height(ui);
-    let y = drag.y + SCROLL.get() - header_height(ui) - first as i32 * row;
-    let slot = ((y + row / 2) / row).clamp(0, (last - first + 1) as i32);
-    Some((first, slot as usize))
+/// O lugar mais perto do mouse (`quarter` em quartos de linha).
+fn nearest(slots: &[Slot], quarter: i32) -> Option<Slot> {
+    slots.iter().copied().min_by_key(|s| (s.quarter - quarter).abs())
 }
 
-/// Solta a linha arrastada no lugar indicado pelo mouse.
-unsafe fn drop_row(ui: Ui, drag: Drag) {
+/// Lugar sob o mouse para a linha arrastada.
+fn drop_slot(ui: Ui, rows: &[Row], drag: Drag) -> Option<Slot> {
+    let y = drag.y + SCROLL.get() - header_height(ui);
+    nearest(&slots(rows, drag.row), y * 4 / row_height(ui).max(1))
+}
+
+/// Solta a linha arrastada. Entre blocos ela muda de lugar; com Ctrl (`copy`), fica também onde
+/// estava: a aba continua no grupo, ou o arquivo continua nos favoritos.
+unsafe fn drop_row(ui: Ui, drag: Drag, copy: bool) {
     let rows = rows();
-    let Some((first, slot)) = drop_slot(ui, &rows, drag) else {
+    let Some(slot) = drop_slot(ui, &rows, drag) else {
         return;
     };
-    let from = drag.row - first;
-    let to = if slot > from { slot - 1 } else { slot };
-    if to == from {
-        return;
-    }
-    match rows[drag.row] {
-        Row::File(_) => {
-            session::move_favorite(from, to);
+    let before = |from: usize, slot: usize| if slot > from { slot - 1 } else { slot };
+    match (&rows[drag.row], slot.target) {
+        (Row::Group { .. } | Row::Closed { .. }, Target::GroupAt(k)) => {
+            #[derive(Clone, Copy)]
+            enum Unit {
+                Open(i64),
+                Closed(usize),
+            }
+            let unit = |row: &Row| match *row {
+                Row::Group { id, .. } => Some(Unit::Open(id)),
+                Row::Closed { index, .. } => Some(Unit::Closed(index)),
+                _ => None,
+            };
+            let units: Vec<Unit> = rows.iter().filter_map(unit).collect();
+            let from = rows[..drag.row].iter().filter_map(unit).count();
+            let to = before(from, k);
+            if to == from {
+                return;
+            }
+            let units = session::moved(units, from, to);
+            let mut open = Vec::new();
+            let mut closed = Vec::new();
+            for (rank, unit) in units.into_iter().enumerate() {
+                match unit {
+                    Unit::Open(id) => open.push((id, rank as i64)),
+                    Unit::Closed(index) => closed.push((index, rank as i64)),
+                }
+            }
+            session::set_closed_ranks(&closed);
+            tabs::set_group_ranks(ui, &open);
             reload();
         }
-        Row::GroupTab { group, .. } => tabs::move_in_sidebar(ui, group, from, to),
+        (&Row::GroupTab { id, group, .. }, Target::InGroup { group: to_group, at }) => {
+            if to_group == group {
+                let start = rows.iter().position(|r| matches!(r, Row::Group { id, .. } if *id == group)).unwrap_or(0) + 1;
+                let from = drag.row - start;
+                let to = before(from, at);
+                if to != from {
+                    tabs::move_in_sidebar(ui, group, from, to);
+                }
+            } else {
+                tabs::move_to_group(ui, id, Some(to_group), at);
+            }
+        }
+        (Row::GroupTab { id, path: Some(path), .. }, Target::Files(k)) => {
+            session::set_favorite_at(path, k);
+            if !copy {
+                tabs::move_to_group(ui, *id, None, 0);
+            }
+            reload();
+            InvalidateRect(ui.main, null(), 0);
+        }
+        (&Row::File(file), Target::Files(k)) => {
+            let to = before(file, k);
+            if to != file {
+                session::move_favorite(file, to);
+                reload();
+            }
+        }
+        (&Row::File(file), Target::InGroup { group, at }) => {
+            let Some(path) = path_of(file) else {
+                return;
+            };
+            if !path.to_string_lossy().starts_with("\\\\") && !path.exists() {
+                message(ui.main, &format!("O arquivo {} não foi encontrado.", path.display()), MB_ICONINFORMATION);
+                return;
+            }
+            tabs::open_path(ui, &path);
+            if !tabs::with(|tab| tab.path.as_deref().is_some_and(|p| session::same_path(p, &path))) {
+                return;
+            }
+            tabs::move_to_group(ui, tabs::active_id(), Some(group), at);
+            if !copy {
+                session::set_favorite(&path, false);
+            }
+            reload();
+            InvalidateRect(ui.main, null(), 0);
+        }
         _ => {}
     }
 }
@@ -374,9 +500,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                 RESIZING.set(Some((x, WIDTH.get())));
             }
             if let Some(Spot::Row(row)) = spot {
-                if block(&rows(), row).is_some() {
-                    DRAG.set(Some(Drag { row, start: y, y, moving: false }));
-                }
+                DRAG.set(Some(Drag { row, start: y, y, moving: false }));
             }
             PRESSED.set(spot);
             SetCapture(hwnd);
@@ -387,7 +511,8 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             let drag = DRAG.replace(None);
             ReleaseCapture();
             if let Some(drag) = drag.filter(|d| d.moving) {
-                drop_row(ui, drag);
+                const MK_CONTROL: usize = 8;
+                drop_row(ui, drag, wparam & MK_CONTROL != 0);
                 refresh();
                 return 0;
             }
@@ -570,7 +695,7 @@ unsafe fn paint(ui: Ui, hwnd: HWND, dc: HDC) {
         let background = |rect: &RECT, index: usize, current: bool| {
             if current {
                 theme::fill(memory, rect, colors.background);
-            } else if hot == Some(Spot::Row(index)) {
+            } else if hot == Some(Spot::Row(index)) || DRAG.get().is_some_and(|d| d.moving && d.row == index) {
                 theme::fill(memory, rect, colors.line);
             }
         };
@@ -654,11 +779,29 @@ unsafe fn paint(ui: Ui, hwnd: HWND, dc: HDC) {
     }
     // Onde a linha arrastada vai cair.
     if let Some(drag) = DRAG.get().filter(|d| d.moving) {
-        if let Some((first, slot)) = drop_slot(ui, &rows(), drag) {
-            let y = header_height(ui) + (first + slot) as i32 * row_height(ui) - SCROLL.get();
-            let thickness = scale(ui, 2);
-            let mark = RECT { left: padding / 2, top: y - thickness / 2, right: edge - padding / 2, bottom: y - thickness / 2 + thickness };
-            theme::fill(memory, &mark, colors.text);
+        let row = row_height(ui);
+        let thickness = scale(ui, 2);
+        let top_of = |index: usize| header_height(ui) + index as i32 * row - SCROLL.get();
+        match drop_slot(ui, &rows(), drag) {
+            Some(Slot { onto: Some(index), .. }) => {
+                // Contorno na linha do grupo fechado na lista.
+                let (top, left, right) = (top_of(index), padding / 4, edge - padding / 4);
+                for side in [
+                    RECT { left, top, right, bottom: top + thickness },
+                    RECT { left, top: top + row - thickness, right, bottom: top + row },
+                    RECT { left, top, right: left + thickness, bottom: top + row },
+                    RECT { left: right - thickness, top, right, bottom: top + row },
+                ] {
+                    theme::fill(memory, &side, colors.text);
+                }
+            }
+            Some(slot) => {
+                let y = header_height(ui) + slot.quarter * row / 4 - SCROLL.get();
+                let left = if slot.indent { padding / 2 + scale(ui, 20) } else { padding / 2 };
+                let mark = RECT { left, top: y - thickness / 2, right: edge - padding / 2, bottom: y - thickness / 2 + thickness };
+                theme::fill(memory, &mark, colors.text);
+            }
+            None => {}
         }
     }
     // Borda direita, que também é a alça para mudar a largura.
@@ -672,4 +815,65 @@ unsafe fn paint(ui: Ui, hwnd: HWND, dc: HDC) {
     DeleteObject(font);
     DeleteObject(bitmap);
     DeleteDC(memory);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Grupo 1 aberto com duas abas (a segunda sem arquivo), um grupo fechado, o grupo 2 fechado
+    /// na lista e dois arquivos.
+    fn sample() -> Vec<Row> {
+        let tab = |id, path: Option<&str>| Row::GroupTab { id, group: 1, name: String::new(), color: 0, path: path.map(PathBuf::from) };
+        vec![
+            Row::Group { id: 1, name: String::new(), color: 0, listed: true, count: 2 },
+            tab(10, Some(r"C:\a.txt")),
+            tab(11, None),
+            Row::Closed { index: 0, name: String::new(), count: 1 },
+            Row::Group { id: 2, name: String::new(), color: 0, listed: false, count: 3 },
+            Row::File(0),
+            Row::File(1),
+        ]
+    }
+
+    fn targets(slots: &[Slot]) -> Vec<(i32, Target)> {
+        slots.iter().map(|s| (s.quarter, s.target)).collect()
+    }
+
+    #[test]
+    fn groups_only_change_places_with_groups() {
+        let rows = sample();
+        let expected =
+            [(0, Target::GroupAt(0)), (12, Target::GroupAt(1)), (16, Target::GroupAt(2)), (20, Target::GroupAt(3))];
+        assert_eq!(targets(&slots(&rows, 0)), expected);
+        assert_eq!(targets(&slots(&rows, 3)), expected);
+    }
+
+    #[test]
+    fn files_and_tabs_go_into_groups_or_among_the_files() {
+        let rows = sample();
+        let slots = slots(&rows, 5);
+        let expected = [
+            (4, Target::InGroup { group: 1, at: 0 }),
+            (8, Target::InGroup { group: 1, at: 1 }),
+            (11, Target::InGroup { group: 1, at: 2 }),
+            (18, Target::InGroup { group: 2, at: 3 }),
+            (21, Target::Files(0)),
+            (24, Target::Files(1)),
+            (28, Target::Files(2)),
+        ];
+        assert_eq!(targets(&slots), expected);
+        assert_eq!(slots[3].onto, Some(4));
+        assert!(slots[0].indent && !slots[4].indent);
+        // Na divisa entre o grupo fechado na lista e os arquivos, ganha o mais perto.
+        assert_eq!(nearest(&slots, 20).unwrap().target, Target::Files(0));
+        assert_eq!(nearest(&slots, 18).unwrap().target, Target::InGroup { group: 2, at: 3 });
+    }
+
+    #[test]
+    fn tabs_without_a_file_cannot_become_favorite_files() {
+        let rows = sample();
+        assert!(slots(&rows, 2).iter().all(|s| !matches!(s.target, Target::Files(_))));
+        assert!(slots(&rows, 1).iter().any(|s| matches!(s.target, Target::Files(_))));
+    }
 }
