@@ -5,6 +5,7 @@ mod images;
 mod markdown;
 mod markup;
 mod store;
+mod update;
 #[cfg(windows)]
 mod scintilla;
 #[cfg(windows)]

@@ -17,6 +17,7 @@ mod sidebar;
 mod tabs;
 mod theme;
 mod toolbar;
+mod update;
 mod viewer;
 
 use crate::document::{self, Encoding, Eol};
@@ -44,9 +45,10 @@ use theme::Theme;
 
 const APP_NAME: &str = "Better Notepad";
 /// Enviada pela própria janela depois que o texto muda.
-const WM_TEXT_CHANGED: u32 = WM_APP + 1; // WM_APP é session::WM_OPEN_PATH
+const WM_TEXT_CHANGED: u32 = WM_APP + 1; // WM_APP é session::WM_OPEN_PATH; 2 e 3, de image; 4, de update
 const STATUS_TIMER: usize = 1;
-const DISK_TIMER: usize = 3; // 2 é session::AUTOSAVE_TIMER; 4, tabs::ANIMATION_TIMER; 5, preview::RENDER_TIMER
+const DISK_TIMER: usize = 3; // 2 é session::AUTOSAVE_TIMER; 4, tabs::ANIMATION_TIMER; 5, preview::RENDER_TIMER;
+// 6, update::UPDATE_TIMER
 
 const NEW: u16 = 100;
 const NEW_WINDOW: u16 = 101;
@@ -126,6 +128,10 @@ const MD_RULE: u16 = 516;
 const CTRL_U: u16 = 520;
 const WEBSITE: u16 = 600;
 const ABOUT: u16 = 601;
+const CHECK_UPDATES: u16 = 602;
+const UPDATE_CHECK: u16 = 603;
+/// Item da barra de menus que aparece quando há versão nova.
+const UPDATE_NOTICE: u16 = 604;
 
 const SITE: &str = "https://github.com/luizcomparin/better-notepad";
 
@@ -233,6 +239,7 @@ pub fn run() {
         UpdateWindow(main);
         SetFocus(ui.view());
         SetTimer(main, DISK_TIMER, 2000, None);
+        update::start(ui);
         if let Err(e) = database {
             let text = format!("Não foi possível abrir o banco de dados. Nesta janela, abas e rascunhos não serão lembrados.\n\n{e}");
             message(main, &text, MB_ICONWARNING);
@@ -413,6 +420,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_TIMER if wparam == tabs::ANIMATION_TIMER => tabs::animate(ui),
         WM_TIMER if wparam == preview::RENDER_TIMER => preview::render(ui),
         WM_TIMER if wparam == DISK_TIMER => tabs::check_disk(ui, true),
+        WM_TIMER if wparam == update::UPDATE_TIMER => update::timer(ui),
+        update::WM_UPDATE_CHECKED => update::checked(ui, lparam),
         // Voltando de outro programa, que pode ter mexido no arquivo.
         WM_ACTIVATEAPP if wparam != 0 => {
             // Outra janela pode ter mudado os favoritos e as pastas fixadas.
@@ -514,6 +523,9 @@ unsafe fn command(ui: Ui, id: u16) {
         FAVORITE => sidebar::toggle_active(ui),
         SIDEBAR => sidebar::toggle(ui),
         WEBSITE => open_link(ui, SITE),
+        UPDATE_NOTICE => open_link(ui, update::PAGE),
+        CHECK_UPDATES => update::check(ui, true),
+        UPDATE_CHECK => update::toggle(ui),
         ABOUT => {
             let text = format!(
                 "{APP_NAME} {}\n\nSubstituto leve do Bloco de Notas, com abas, rascunhos e Markdown.\n\n\
@@ -1100,6 +1112,9 @@ unsafe fn create_menu() -> (HMENU, HMENU, HMENU) {
 
     let help = popup(bar, "A&juda");
     item(help, WEBSITE, "&Site do projeto");
+    item(help, CHECK_UPDATES, "&Procurar atualizações agora");
+    item(help, UPDATE_CHECK, "&Avisar sobre novas versões");
+    separator(help);
     item(help, ABOUT, "&Sobre o Better Notepad");
     (bar, edit, recent)
 }
@@ -1149,6 +1164,7 @@ unsafe fn update_menu(ui: Ui, menu: HMENU) {
     enable(FAVORITE, path.is_some());
     check(FAVORITE, path.as_deref().is_some_and(sidebar::is_favorite));
     check(SIDEBAR, sidebar::is_shown());
+    check(UPDATE_CHECK, session::update_check_enabled());
     check(WRAP, WRAPPED.get());
     for (id, theme) in (THEME..).zip(Theme::ALL) {
         check(id, theme == theme::current());

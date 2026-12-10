@@ -39,6 +39,7 @@ O usuário achou a abertura rápida. A meta de 50 ms não foi atingida, e quase 
 | `src/store.rs` | Banco SQLite. Portátil |
 | `src/markdown.rs` | Markdown: cores linha a linha para o editor e conversão para RTF. Portátil |
 | `src/markup.rs` | Ações da barra de formatação do Markdown (negrito, títulos, listas...) sobre o texto das linhas. Portátil |
+| `src/update.rs` | Aviso de versão nova: ler a versão na resposta do GitHub e comparar versões. Portátil |
 | `src/images.rs` | Imagens no texto: reconhecer e montar `![título](caminho)` e reescrever caminhos. Portátil |
 | `src/scintilla.rs` | Trecho de `Scintilla.h` declarado à mão |
 | `src/win.rs` | Janela, mensagens, comandos, menus, salvar, barra de status |
@@ -59,6 +60,7 @@ O usuário achou a abertura rápida. A meta de 50 ms não foi atingida, e quase 
 | `src/win/picture.rs` | Ler, desenhar e gravar imagens com o GDI+ |
 | `src/win/viewer.rs` | Visualizador de imagens no lugar do editor e miniatura ao parar o mouse sobre um selo |
 | `src/win/print.rs` | Impressão e configuração de página |
+| `src/win/update.rs` | Aviso de versão nova: consulta ao GitHub numa thread (WinHTTP), item na barra de menus e menu Ajuda |
 | `src/win/theme.rs` | Tema claro/escuro e menu escuro |
 | `third_party/scintilla` | Código do Scintilla 5.7.0, sem alterações |
 | `build.rs`, `app.rc`, `app.manifest`, `icon.ico` | Ícone, versão do `.exe` (vinda do `Cargo.toml`), manifesto e opções do linker |

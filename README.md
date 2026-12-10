@@ -23,11 +23,11 @@ Página do app: **https://luizcomparin.github.io/better-notepad/**
 
 Para abrir `.txt` com ele por padrão: clique com o botão direito num `.txt` > **Abrir com > Escolher outro aplicativo > Better Notepad > Sempre**. Também funciona em Configurações > Aplicativos > Aplicativos padrão > Better Notepad.
 
-Para atualizar, rode o instalador da versão nova, mesmo com o app aberto. Para desinstalar, use Configurações > Aplicativos > Aplicativos instalados.
+Quando houver versão nova, aparece "Nova versão" no canto direito da barra de menus. Para atualizar, rode o instalador da versão nova, mesmo com o app aberto. Para desinstalar, use Configurações > Aplicativos > Aplicativos instalados.
 
 ## Privacidade
 
-Nada sai do seu computador: o app não usa a internet e não coleta dados. As abas e os rascunhos ficam em `%LOCALAPPDATA%\BetterNotepad`, sem criptografia, e continuam lá depois de desinstalar.
+O app não coleta dados. O único acesso à internet é uma consulta por dia à página de versões do GitHub, para avisar quando há versão nova; ela pode ser desligada em Ajuda > Avisar sobre novas versões. Nada é baixado sozinho. As abas e os rascunhos ficam em `%LOCALAPPDATA%\BetterNotepad`, sem criptografia, e continuam lá depois de desinstalar.
 
 ## Compilar do código
 

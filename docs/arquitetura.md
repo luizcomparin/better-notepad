@@ -133,6 +133,13 @@ O estado da interface fica em `thread_local!`, perto de quem o usa. `Ui` é uma 
 2. Se o texto não couber em ANSI, oferece UTF-8.
 3. Grava no próprio arquivo e atualiza o banco em seguida.
 
+**Aviso de versão nova** (`update` e `win::update`)
+- Ao abrir, `start` mostra o aviso guardado da última consulta, se ela achou uma versão mais nova que a do `.exe`, e agenda `UPDATE_TIMER` para 5 s depois. Se a última consulta foi há mais de um dia (configuração `update_checked`), consulta de novo.
+- A consulta roda numa thread à parte (`fetch`, pelo WinHTTP), lê `tag_name` de `releases/latest` na API do GitHub e devolve o resultado à janela por `WM_UPDATE_CHECKED`. Só ela sai da thread principal: não toca em Scintilla nem no banco.
+- Havendo versão nova, aparece o item "Nova versão: X" no canto direito da barra de menus (`MF_RIGHTJUSTIFY`, sem submenu), que abre a página do app. Uma consulta sem novidade tira o item.
+- Ajuda > Procurar atualizações agora consulta na hora e sempre responde. Ajuda > Avisar sobre novas versões (`update_check`, ligado por padrão) desliga as consultas automáticas e tira o item. As três configurações são gravadas na hora, porque valem para todas as janelas.
+- Nada é baixado nem instalado: quem atualiza é a pessoa, pelo instalador.
+
 **Fechar a janela** (`win::close_window`)
 - **Última janela:** grava tudo no banco e fecha sem perguntar.
 - **Há outra aberta, ou o banco falhou:** pergunta sobre cada aba não salva e descarta a sessão desta janela.

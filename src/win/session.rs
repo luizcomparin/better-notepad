@@ -343,6 +343,34 @@ pub fn save_pinned_folders(folders: &str) {
     set("folders", folders);
 }
 
+// ---------- Aviso de versão nova ----------
+// Gravados na hora, e não em save_settings: são comuns a todas as janelas, e a última a fechar
+// apagaria o que outra gravou.
+
+/// Ligado por padrão.
+pub fn update_check_enabled() -> bool {
+    get("update_check").as_deref() != Some("0")
+}
+
+pub fn set_update_check_enabled(on: bool) {
+    set("update_check", if on { "1" } else { "0" });
+}
+
+/// Quando foi a última consulta, em segundos desde 1970.
+pub fn last_update_check() -> Option<u64> {
+    get("update_checked")?.parse().ok()
+}
+
+/// A última versão publicada, segundo a última consulta.
+pub fn latest_version() -> Option<String> {
+    get("update_latest")
+}
+
+pub fn save_update_check(at: u64, latest: &str) {
+    set("update_checked", &at.to_string());
+    set("update_latest", latest);
+}
+
 pub fn save_settings() {
     set("zoom", &ZOOM.get().to_string());
     set("wrap", if WRAPPED.get() { "1" } else { "0" });
