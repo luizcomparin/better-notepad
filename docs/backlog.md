@@ -4,13 +4,21 @@ Nada aqui está aprovado só por estar na lista: confirme com o usuário antes d
 
 ## Pendente
 
-Pedido pelo usuário para registrar e fazer depois: nada no momento.
+**Publicação** (plano aprovado pelo usuário em dezembro de 2026; o repositório vai ficar público, com o instalador baixado numa página estática). Feito: licença MIT e avisos de terceiros, metadados no `Cargo.toml`, README para quem chega, histórico reescrito sem o e-mail do usuário (agora o noreply do GitHub), instalador Inno Setup, versão 1.0.0 no `.exe`, menu Ajuda (Site do projeto, Sobre) e aviso com `erro.log` quando o app falha. Falta:
+
+- **Build automático (GitHub Actions):** a cada push, `cargo test`, `cargo clippy` e o build; a cada tag `v*`, compilar, gerar o instalador (o Inno não vem no runner: instalar pelo `choco`) e um `.zip` com o `.exe`, calcular o SHA-256 e criar a Release com os arquivos. Conferir se os testes do Scintilla, que criam janelas, rodam no runner; se não, marcá-los com `#[ignore]` só no CI.
+- **Página estática** no GitHub Pages, publicada por Actions a partir de uma pasta própria (`site/`), porque `docs/` é a documentação de desenvolvimento. Botão de download para `releases/latest/download/BetterNotepad-Setup.exe` (link que não muda), capturas de tela, recursos, requisitos, como passar pelo aviso do SmartScreen, privacidade e link do código. O Pages num repositório privado exige plano pago: só depois de o repositório ficar público.
+- **`CHANGELOG.md`** e a tag `v1.0.0`.
+- **Capturas de tela** para o README e a página (com `BETTER_NOTEPAD_DATA` e um texto de exemplo, avisando o usuário antes de abrir a janela).
+- Opcional: modelos de issue e um `CONTRIBUTING.md` curto; deixar o tom de `docs/` e do `CLAUDE.md` menos pessoal.
+- Depois do lançamento: assinatura pelo SignPath Foundation (grátis para código aberto, depende de aprovação), aviso de versão nova (opcional, para não pesar), pacote no winget, teste no Windows 10 e tradução da interface para o inglês (adiada pelo usuário).
 
 ## A conferir
 
 Implementado, mas nunca testado no app real:
 
-- Instalação: desinstalar pelas Configurações. Foram vistos: o registro gravado, a cópia instalada, a atualização com o app aberto (numa pasta de teste) e, pelo usuário, abrir um `.txt` com duplo clique e o atalho do Menu Iniciar.
+- Instalador: as telas, com o mouse; desinstalar pelas Configurações; a recusa de desinstalar com o app aberto; o aviso do SmartScreen numa máquina que baixou o arquivo; o instalador num Windows 10. Foram vistos, na variante de teste em modo silencioso: o registro gravado (as 28 extensões), atalho, entrada em Aplicativos instalados, a atualização com o app aberto (o app continuou rodando e a cópia antiga foi apagada na instalação seguinte) e a desinstalação removendo pasta, chaves e atalho. Pelo usuário, com o script antigo: abrir um `.txt` com duplo clique e o atalho do Menu Iniciar.
+- Aviso de erro (`report_panics`): nunca disparado; não há como provocar um pânico sem mudar o código. O "Sobre" foi visto, por comando enviado ao app.
 - Arrastar na barra lateral com o mouse de verdade (a linha e o contorno que mostram onde o item cai), manter a aba no grupo com Ctrl e soltar num grupo fechado na lista. Foram vistos, por mensagens de mouse enviadas à barra: arquivos e abas de grupo trocando de lugar, um grupo indo para o topo, uma aba indo do grupo para os arquivos e um arquivo indo para dentro de outro grupo, com tudo gravado no banco.
 - Dicas ao passar o mouse nas linhas da barra lateral (favoritos, grupos e pastas fixadas) e na pílula e no nome dos grupos de abas. Foram vistas, com o cursor movido por script numa janela de teste: a dica com o caminho completo numa aba e a do botão "Selecionar pasta".
 - Pastas fixadas: os menus de botão direito (desafixar, fixar uma subpasta), recolher a seção e soltar um arquivo da árvore num grupo. Foram vistos, com cliques e o diálogo operados por script: a pasta antiga do banco virando a primeira fixada, o diálogo abrindo dentro da pasta do botão, um arquivo escolhido abrindo numa aba, "Selecionar pasta" fixando uma segunda pasta (aberta, sem abrir a mesma pasta dentro da primeira), abrir uma pasta e um arquivo na árvore e um arquivo arrastado da árvore virando favorito.
@@ -37,7 +45,8 @@ Implementado, mas nunca testado no app real:
 - Um grupo favorito aberto só aparece na janela dele; fechado, aparece em todas. Desfeito, deixa de ser favorito.
 - Uma janela em segundo plano só vê favoritos mudados por outra quando volta a ser ativada.
 - As pastas fixadas não acompanham o disco: arquivos criados ou apagados (inclusive por Salvar como) só aparecem ao voltar para a janela, ao reabrir a pasta na árvore ou em Atualizar. Uma pasta enorme aberta é lida toda de uma vez. As pastas fixadas não mudam de ordem.
-- Sem atualização automática: o app só muda quando `instalar.ps1` roda de novo. O `.exe` não é assinado.
+- Sem atualização automática: o app só muda quando o instalador de uma versão nova roda. O `.exe` e o instalador não são assinados: o Windows avisa na primeira execução.
+- A pasta dos dados (`%LOCALAPPDATA%\BetterNotepad`) fica depois de desinstalar.
 
 - No tema escuro, avisos e diálogos (abrir, fonte, imprimir, ir para linha) continuam claros.
 - Mudanças no disco só são notadas na aba ativa, e nunca em pastas de rede (nesse caso, o aviso vem ao salvar).
@@ -96,9 +105,6 @@ Implementado, mas nunca testado no app real:
 - Arquivos `.rtf` com texto rico de verdade (negrito, tamanho, fonte, cor, alinhamento), com a mesma barra. Discutido com o usuário em dezembro de 2026; ficou para depois.
 - Emojis coloridos, com DirectWrite; medir o custo antes.
 - Opção de começar sem restaurar a sessão.
-
-**Distribuição**
-- Informações de versão no `.exe`.
 
 **Plataformas**
 - Linux e Mac: cada um precisa de interface própria sobre `document`, `store` e `markdown`.

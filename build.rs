@@ -25,7 +25,11 @@ fn main() {
     build_scintilla();
     println!("cargo:rerun-if-changed=app.manifest");
     println!("cargo:rerun-if-changed=icon.ico");
-    embed_resource::compile("app.rc", embed_resource::NONE).manifest_required().unwrap();
+    println!("cargo:rerun-if-changed=app.rc");
+    let version = |name| format!("{name}={}", std::env::var(format!("CARGO_PKG_VERSION_{name}")).unwrap());
+    let macros = [("VERSAO_MAIOR", "MAJOR"), ("VERSAO_MENOR", "MINOR"), ("VERSAO_CORRECAO", "PATCH")]
+        .map(|(rc, cargo)| version(cargo).replacen(cargo, rc, 1));
+    embed_resource::compile("app.rc", macros).manifest_required().unwrap();
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
         // Usadas só em diálogos (abrir, fonte, imprimir), ao soltar arquivos e com imagens:

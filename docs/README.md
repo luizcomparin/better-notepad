@@ -21,13 +21,13 @@ Substituto do Bloco de Notas do Windows, o mais leve possível. A leveza é a pr
 - **Stack:** Rust, Win32 nativo (`windows-sys`), editor [Scintilla](https://scintilla.org) compilado junto, SQLite embutido (`rusqlite`). Markdown lido com `pulldown-cmark` e mostrado formatado num RichEdit do próprio Windows. Imagens lidas e gravadas pelo GDI+ do Windows.
 - **Plataforma:** Windows 11 x64. Linux e Mac são desejáveis no futuro.
 - **Idioma:** interface, comentários, commits e documentação em português; identificadores em inglês.
-- **Estado (dezembro de 2026):** v1 completa (paridade com o Bloco de Notas clássico, abas e sessão). Etapa 4, das modificações pedidas pelo usuário, em andamento: conforto nas abas, grupos de abas, arquivos e barra de busca, atalhos de edição do VS Code, Markdown (cores, visão formatada e barra de formatação), imagens no texto, instalação (`instalar.ps1`) e barra lateral com favoritos e pastas fixadas prontos (ver [backlog.md](backlog.md)).
+- **Estado (dezembro de 2026):** v1 completa (paridade com o Bloco de Notas clássico, abas e sessão). Etapa 4, das modificações pedidas pelo usuário, em andamento: conforto nas abas, grupos de abas, arquivos e barra de busca, atalhos de edição do VS Code, Markdown (cores, visão formatada e barra de formatação), imagens no texto, instalação e barra lateral com favoritos e pastas fixadas prontos (ver [backlog.md](backlog.md)). Versão 1.0.0, preparada para ser distribuída: instalador (Inno Setup), licença MIT, menu Ajuda e aviso de erro. O plano de publicação está em [backlog.md](backlog.md#pendente).
 
 | | Meta | Última medição |
 |---|---|---|
 | Abertura | menos de 50 ms | cerca de 100 ms; 280 ms na primeira vez |
 | RAM | menos de 20 MB | 19 MB, sendo uns 3 MB privados |
-| `.exe` | até 3 MB | 2,6 MB |
+| `.exe` | até 3 MB | 2,8 MB |
 
 O usuário achou a abertura rápida. A meta de 50 ms não foi atingida, e quase todo o tempo é do próprio Windows (ver [notas.md](notas.md#desempenho)).
 
@@ -61,9 +61,11 @@ O usuário achou a abertura rápida. A meta de 50 ms não foi atingida, e quase 
 | `src/win/print.rs` | Impressão e configuração de página |
 | `src/win/theme.rs` | Tema claro/escuro e menu escuro |
 | `third_party/scintilla` | Código do Scintilla 5.7.0, sem alterações |
-| `build.rs`, `app.rc`, `app.manifest`, `icon.ico` | Ícone, manifesto e opções do linker |
+| `build.rs`, `app.rc`, `app.manifest`, `icon.ico` | Ícone, versão do `.exe` (vinda do `Cargo.toml`), manifesto e opções do linker |
 | `.cargo/config.toml` | CRT estático, para o `.exe` rodar sem instalar nada |
-| `instalar.ps1` | Instala, atualiza e desinstala para o usuário atual: copia o `.exe`, cria o atalho e registra os tipos de arquivo |
+| `instalador.iss` | Instalador (Inno Setup), por usuário: copia o `.exe`, cria o atalho, registra os tipos de arquivo e desinstala. Gera `target/instalador/BetterNotepad-Setup.exe` |
+| `instalar.ps1` | Compila o app e o instalador e instala (ou atualiza, ou desinstala) na máquina de quem desenvolve |
+| `LICENSE`, `THIRD_PARTY_NOTICES.md` | Licença MIT e licenças do Scintilla e das dependências |
 
 ## Onde mexer
 
@@ -80,6 +82,7 @@ O usuário achou a abertura rápida. A meta de 50 ms não foi atingida, e quase 
 | Mudar o que é colorido no Markdown | `markdown::style_line`, com testes; os estilos são `Kind` |
 | Mexer nos selos de imagem | O que conta como selo: `images::parse`, com testes. Aparência: `highlight::define_badge`. Apagar e selecionar: seção "Selos de imagem" de `editor.rs`, com testes. Onde a imagem vai parar: `image.rs`. Visualizador e miniatura: `viewer.rs` |
 | Criar um botão de formatação do Markdown | `Action` e `apply` em `markup.rs`, com teste; um ID `MD_*` em `win.rs` (dentro do intervalo `MD_BOLD..=MD_RULE`), em `format_markdown` e no submenu Formatar > Markdown; o botão em `BUTTONS`, em `toolbar.rs` |
+| Registrar outro tipo de arquivo no "Abrir com" | A lista `Textos` (ou `Markdowns`) em `instalador.iss` |
 | Suportar outra codificação | `document.rs`: `Encoding`, sempre no fim de `ALL` (o banco guarda o índice) |
 
 ## Comandos
@@ -91,7 +94,9 @@ cargo build --release
 powershell -ExecutionPolicy Bypass -File instalar.ps1
 ```
 
-O build fica em `target/release/better-notepad.exe`. O usuário usa a cópia instalada em `%LOCALAPPDATA%\Programs\BetterNotepad`, então **depois de cada push com mudanças no app, rode `instalar.ps1`**: ele compila em release e troca o `.exe` instalado, mesmo com o app aberto. Com `-Pasta <dir>` ele só copia os arquivos para outra pasta, sem tocar no registro: use para testar o próprio script. Se o `cargo` não for encontrado, ele está em `%USERPROFILE%\.cargo\bin`.
+O build fica em `target/release/better-notepad.exe`. O usuário usa a cópia instalada em `%LOCALAPPDATA%\Programs\BetterNotepad`, então **depois de cada push com mudanças no app, rode `instalar.ps1`**: ele compila em release, gera o instalador (`target/instalador/BetterNotepad-Setup.exe`) e o roda em modo silencioso, o que troca o `.exe` instalado mesmo com o app aberto. Com `-SoGerar` ele só gera o instalador (é esse arquivo que vai para outras pessoas). Com `-Teste` tudo vale para uma variante de teste, com outro nome, pasta e chaves de registro: use para testar o instalador sem tocar na instalação do usuário, e `-Teste -Desinstalar` para removê-la. Se o `cargo` não for encontrado, ele está em `%USERPROFILE%\.cargo\bin`; o Inno Setup, em `%LOCALAPPDATA%\Programs\Inno Setup 6` (`winget install JRSoftware.InnoSetup`).
+
+A versão fica só no `Cargo.toml`: o `build.rs` a passa para o `.exe`, e o `instalar.ps1` para o instalador.
 
 Antes de abrir o app para testar, leia [Testar o app de verdade](notas.md#testar-o-app-de-verdade).
 

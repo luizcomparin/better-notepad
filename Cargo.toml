@@ -1,7 +1,11 @@
 [package]
 name = "better-notepad"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
+description = "Substituto leve do Bloco de Notas para Windows, com abas, rascunhos e Markdown"
+license = "MIT"
+repository = "https://github.com/luizcomparin/better-notepad"
+publish = false
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

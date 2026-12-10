@@ -24,7 +24,9 @@
 | Imagens copiadas para a pasta `imagens`, ao lado do arquivo, com caminho relativo | Escolha do usuário: a pasta pode ser copiada inteira, e o Markdown abre igual no GitHub e no VS Code. Também nos `.txt`, onde outros programas mostram o texto da referência |
 | GDI+ para ler e gravar imagens, e não o WIC | O GDI+ tem funções C comuns; o WIC exigiria declarar interfaces COM à mão. Vem no Windows e é carregado sob demanda. O preço: não lê WebP nem HEIC |
 | Barra lateral desenhada à mão numa janela filha, e não uma lista do Windows (ListView, TreeView) | Segue o tema escuro e cabe no mesmo estilo das outras barras. Favoritos guardados como os recentes (uma configuração), sem tabela nova, porque são poucos caminhos. As pastas fixadas seguem a mesma ideia: desenhadas à mão, sem TreeView, e só as pastas abertas são lidas |
-| Instalação por um script PowerShell, por usuário (`HKCU`), e não um instalador (MSI, Inno Setup) nem atualização automática | O usuário compila do código: atualizar é rodar o script de novo. Sem administrador, sem ferramenta extra e sem publicar versões. Escolha do usuário |
+| Instalador Inno Setup, por usuário (`HKCU`), no lugar do script PowerShell que fazia tudo (até dezembro de 2026) | O app passou a ser distribuído para quem não compila. O Inno gera um `.exe` só, sem administrador, com desinstalador de verdade e em português; MSI (WiX) e MSIX dariam mais trabalho, e o MSIX exige assinatura. O `instalar.ps1` ficou para quem desenvolve e só chama o instalador, para o registro ser gravado num lugar só. Escolha do usuário |
+| Sem assinatura digital, por enquanto | Assinar custa (certificado ou Azure Trusted Signing) ou exige aprovação (SignPath para código aberto). Sem ela, o Windows mostra "O Windows protegeu o computador" na primeira execução; o README explica como passar. A escolha mais simples, pedida pelo usuário |
+| Sem atualização automática | O app não acessa a internet. Atualizar é rodar o instalador da versão nova |
 | Gravar no próprio arquivo, sem arquivo temporário | Preserva permissões e links. O espaço é reservado antes, para disco cheio não destruir o conteúdo |
 
 ## Scintilla
@@ -62,6 +64,7 @@
 - **Janela criada já na posição salva.** Movê-la depois para um monitor com outra escala dispararia `WM_DPICHANGED`, e ela cresceria a cada abertura.
 - **Janela ocupada com um diálogo** recusa arquivos de outros processos (`session::receive`). Nesse caso o arquivo abre em outra janela.
 - **`GetMessageW` pode devolver -1 sem motivo nosso.** Com o navegador compartilhando a tela inteira, ele veio com o erro 1400 (handle de janela inválido) ao passar o mouse sobre o app. O loop `while GetMessageW(..) > 0` tratava isso como fim, e o app sumia com código de saída 0, sem registro de falha no Windows. Só o 0 (`WM_QUIT`) encerra o loop; o -1 é ignorado. Uma saída com código 0 que ninguém pediu aponta para cá.
+- **Pânico fecha o app na hora** (`panic = "abort"`). O gancho de `report_panics`, em `win.rs`, grava o erro em `erro.log` na pasta dos dados e mostra uma mensagem antes de fechar. Sem símbolos no `.exe` (`strip`), não há rastro da pilha: o log traz a mensagem e o arquivo e a linha do pânico.
 - **Ordem no loop de mensagens:** `find::key` vem antes dos atalhos. Do contrário, Ctrl+A no campo de busca selecionaria o texto do editor, e F5 inseriria a data nele.
 - **Arrastar arquivos:** o Scintilla registra um receptor OLE próprio. `drop.rs` o troca por um nosso, que trata arquivos e repassa o resto, para continuar sendo possível arrastar texto. O original vem da propriedade `OleDropTargetInterface`, que não é documentada; sem ela, só arquivos funcionam. Fora do editor vale o `WM_DROPFILES`.
 - **Disco de rede:** consultar um caminho fora do ar congela a thread por segundos. Não faça isso em timer.
@@ -86,10 +89,14 @@
 
 ## Instalação
 
-- **O app não pode se tornar o padrão sozinho.** Desde o Windows 8, a escolha fica guardada com um hash que só o próprio Windows gera (`UserChoice`). O script só registra o app (ProgIDs `BetterNotepad.Texto` e `BetterNotepad.Markdown`, `OpenWithProgids`, `Applications\better-notepad.exe` e `RegisteredApplications`); o usuário escolhe pelo "Abrir com" ou por Aplicativos padrão.
-- **Atualizar com o app aberto:** o `.exe` em uso não pode ser sobrescrito, mas pode ser renomeado (`better-notepad.antigo-*.exe`). Essas cópias são apagadas na instalação seguinte, quando já não estão em uso. O caminho do `.exe` nunca muda, para a associação continuar valendo.
+- **O app não pode se tornar o padrão sozinho.** Desde o Windows 8, a escolha fica guardada com um hash que só o próprio Windows gera (`UserChoice`). O instalador só registra o app (ProgIDs `BetterNotepad.Texto` e `BetterNotepad.Markdown`, `OpenWithProgids`, `Applications\better-notepad.exe` e `RegisteredApplications`); o usuário escolhe pelo "Abrir com" ou por Aplicativos padrão.
+- **Atualizar com o app aberto:** o `.exe` em uso não pode ser sobrescrito, mas pode ser renomeado (`better-notepad.antigo-*.exe`). O `[Code]` do `instalador.iss` faz isso antes de copiar, e apaga essas cópias na instalação seguinte, quando já não estão em uso. Por isso `CloseApplications=no`: o instalador não pede para fechar o app. O caminho do `.exe` nunca muda, para a associação continuar valendo.
+- **Não mude `AppId`, pasta, nome do `.exe` nem os ProgIDs** em `instalador.iss`: a associação escolhida pelo usuário e a entrada em Aplicativos instalados (`BetterNotepad_is1`) dependem deles.
+- **Desinstalar com o app aberto é recusado** (`InitializeUninstall` procura a janela pela classe `BetterNotepad`), porque o `.exe` em uso não sairia da pasta. Em modo silencioso a recusa vira código de saída diferente de 0.
+- **Instalação antiga:** até dezembro de 2026 o `instalar.ps1` gravava tudo sozinho, com a entrada `Uninstall\BetterNotepad` e uma cópia de si mesmo na pasta. O instalador apaga as duas; o resto do registro é o mesmo e é regravado.
+- **Variante de teste** (`/DTeste` no ISCC, `-Teste` no `instalar.ps1`): troca nome, pasta, `.exe` (`better-notepad-teste.exe`) e todas as chaves (`BetterNotepadTeste`), para testar instalar, atualizar e desinstalar sem tocar na instalação do usuário. Ela não recusa desinstalar com o app aberto, porque a classe da janela é a mesma da instalação real. Abra o `.exe` de teste com `BETTER_NOTEPAD_DATA` definido, senão ele entra na sessão do usuário.
 - **`instalar.ps1` precisa de BOM UTF-8.** O PowerShell 5.1 lê um script sem BOM como ANSI e estraga os acentos.
-- O script se copia para a pasta instalada, porque a desinstalação pelas Configurações o chama de lá.
+- **`app.rc` não pode ter acentos:** o `rc.exe` o lê como ANSI. A versão do `.exe` chega nele como macros (`VERSAO_MAIOR`...) passadas pelo `build.rs`.
 - Abrir vários arquivos pelo Explorer inicia um processo por arquivo; cada um entrega o caminho à janela já aberta (`session::forward`).
 
 ## Desempenho

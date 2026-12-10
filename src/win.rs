@@ -124,6 +124,10 @@ const MD_CODE_BLOCK: u16 = 515;
 const MD_RULE: u16 = 516;
 /// Ctrl+U: sublinhado no Markdown, desfazer cursor nos outros arquivos.
 const CTRL_U: u16 = 520;
+const WEBSITE: u16 = 600;
+const ABOUT: u16 = 601;
+
+const SITE: &str = "https://github.com/luizcomparin/better-notepad";
 
 #[derive(Clone, Copy)]
 struct Ui {
@@ -162,6 +166,7 @@ thread_local! {
 }
 
 pub fn run() {
+    report_panics();
     unsafe {
         let path = std::env::args_os().nth(1).map(|arg| session::absolute(&arg));
         if path.as_ref().is_some_and(|path| session::forward(path)) {
@@ -508,6 +513,15 @@ unsafe fn command(ui: Ui, id: u16) {
         OPEN_FOLDER => pathbar::open_folder(ui),
         FAVORITE => sidebar::toggle_active(ui),
         SIDEBAR => sidebar::toggle(ui),
+        WEBSITE => open_link(ui, SITE),
+        ABOUT => {
+            let text = format!(
+                "{APP_NAME} {}\n\nSubstituto leve do Bloco de Notas, com abas, rascunhos e Markdown.\n\n\
+                 Código aberto, sob a licença MIT:\n{SITE}",
+                env!("CARGO_PKG_VERSION")
+            );
+            message(ui.main, &text, MB_ICONINFORMATION);
+        }
         BROWSE_FOLDER => explorer::choose(ui, None),
         CLEAR_RECENT => session::clear_recent(),
         RECENT..UNDO => open_recent(ui, (id - RECENT) as usize),
@@ -1083,6 +1097,10 @@ unsafe fn create_menu() -> (HMENU, HMENU, HMENU) {
     for (id, theme) in (THEME..).zip(Theme::ALL) {
         item(themes, id, theme.label());
     }
+
+    let help = popup(bar, "A&juda");
+    item(help, WEBSITE, "&Site do projeto");
+    item(help, ABOUT, "&Sobre o Better Notepad");
     (bar, edit, recent)
 }
 
@@ -1181,6 +1199,31 @@ unsafe fn hover_tip(tip: &'static std::thread::LocalKey<Cell<HWND>>, owner: HWND
         // A dica copia o texto.
         SendMessageW(tip.get(), TTM_ADDTOOLW, 0, (&raw const info) as LPARAM);
     }
+}
+
+/// Com `panic = "abort"`, um erro fecharia o app sem aviso. Este registra o erro em `erro.log`, na
+/// pasta dos dados, e avisa antes de fechar.
+fn report_panics() {
+    std::panic::set_hook(Box::new(|info| {
+        let mut detail = String::new();
+        if let Some(dir) = session::data_dir() {
+            let log = dir.join("erro.log");
+            let entry = format!("{} - versão {}\n{info}\n\n", unsafe { date_time() }, env!("CARGO_PKG_VERSION"));
+            let written = std::fs::create_dir_all(&dir).and_then(|()| {
+                use std::io::Write;
+                std::fs::OpenOptions::new().create(true).append(true).open(&log)?.write_all(entry.as_bytes())
+            });
+            if written.is_ok() {
+                detail = format!("\n\nOs detalhes ficaram em {}.", log.display());
+            }
+        }
+        let text = format!(
+            "O {APP_NAME} encontrou um erro e vai fechar.\n\n{info}{detail}\n\n\
+             O texto guardado automaticamente até agora volta na próxima abertura. \
+             Se puder, conte o que aconteceu em {SITE}/issues."
+        );
+        unsafe { message(null_mut(), &text, MB_ICONERROR) };
+    }));
 }
 
 unsafe fn message(owner: HWND, text: &str, flags: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
