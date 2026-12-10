@@ -305,7 +305,10 @@ mod tests {
     #[test]
     fn dropped_image_becomes_a_badge_only_in_editors() {
         unsafe {
-            let path = std::env::temp_dir().join(format!("better-notepad-solta-{}.png", std::process::id()));
+            // Ao lado do .exe de teste, e não na pasta temporária: ela pode vir no formato curto
+            // (RUNNER~1, no GitHub Actions), e o Windows entrega o arquivo solto com o caminho longo.
+            let dir = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
+            let path = dir.join(format!("better-notepad-solta-{}.png", std::process::id()));
             std::fs::write(&path, b"x").unwrap();
             let msg = drop_on_editor(&path, true);
             assert_eq!(msg.message, WM_INSERT_IMAGES);
