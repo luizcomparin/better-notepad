@@ -905,14 +905,57 @@ unsafe fn choose_font(ui: Ui) {
     dialog.lStructSize = size_of::<CHOOSEFONTW>() as u32;
     dialog.hwndOwner = ui.main;
     dialog.lpLogFont = &mut font.log;
-    dialog.Flags = CF_SCREENFONTS | CF_INITTOLOGFONTSTRUCT | CF_NOVERTFONTS | CF_FORCEFONTEXIST;
+    dialog.Flags = CF_SCREENFONTS | CF_INITTOLOGFONTSTRUCT | CF_NOVERTFONTS | CF_FORCEFONTEXIST | CF_ENABLEHOOK;
+    dialog.lpfnHook = Some(font_preview);
+    let original = FONT.get();
     if theme::dark_dialogs(false, || ChooseFontW(&mut dialog)) != 0 {
         font.decipoints = dialog.iPointSize;
         FONT.set(font);
-        for edit in tabs::edits() {
-            theme::style_text(edit);
-        }
+    } else {
+        FONT.set(original);
     }
+    restyle_font();
+}
+
+unsafe fn restyle_font() {
+    for edit in tabs::edits() {
+        theme::style_text(edit);
+    }
+}
+
+/// Mensagem que a prévia posta para si: na hora de CBN_SELCHANGE a caixa ainda mostra o texto antigo.
+const PREVIEW_FONT: u32 = WM_APP + 1;
+
+/// Aplica ao texto a fonte escolhida no diálogo enquanto ele está aberto; Cancelar a desfaz.
+unsafe extern "system" fn font_preview(dialog: HWND, msg: u32, wparam: WPARAM, _: LPARAM) -> usize {
+    const NAME: usize = 0x470;
+    const STYLE: usize = 0x471;
+    const SIZE: usize = 0x472;
+    match msg {
+        WM_COMMAND => {
+            let (id, code) = (wparam & 0xFFFF, (wparam >> 16) as u32);
+            let changed = matches!(code, CBN_SELCHANGE | CBN_EDITCHANGE);
+            if changed && matches!(id, NAME | STYLE | SIZE) {
+                PostMessageW(dialog, PREVIEW_FONT, 0, 0);
+            }
+        }
+        PREVIEW_FONT => {
+            let mut font = FONT.get();
+            SendMessageW(dialog, WM_CHOOSEFONT_GETLOGFONT, 0, (&raw mut font.log) as LPARAM);
+            let mut text = [0u16; 16];
+            let len = GetDlgItemTextW(dialog, SIZE as i32, text.as_mut_ptr(), text.len() as i32);
+            let size = String::from_utf16_lossy(&text[..len as usize]).trim().replace(',', ".");
+            if let Ok(points) = size.parse::<f32>() {
+                if (1.0..=1638.0).contains(&points) && font.log.lfFaceName[0] != 0 {
+                    font.decipoints = (points * 10.0).round() as i32;
+                    FONT.set(font);
+                    restyle_font();
+                }
+            }
+        }
+        _ => {}
+    }
+    0
 }
 
 unsafe fn update_title(ui: Ui) {
