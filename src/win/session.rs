@@ -198,6 +198,56 @@ fn with_favorite(mut list: Vec<String>, path: &str, on: bool) -> Vec<String> {
     list
 }
 
+/// Grupo favorito que foi fechado: volta pela barra lateral, com os mesmos arquivos.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClosedGroup {
+    pub name: String,
+    /// Índice em `theme::GROUP_COLORS`.
+    pub color: usize,
+    pub paths: Vec<String>,
+}
+
+/// Do mais antigo para o mais novo. Comuns a todas as janelas, como os favoritos.
+pub fn closed_groups() -> Vec<ClosedGroup> {
+    get("closed_groups").map_or_else(Vec::new, |text| parse_closed(&text))
+}
+
+pub fn add_closed_group(group: ClosedGroup) {
+    let mut list = closed_groups();
+    // Fechar de novo o mesmo grupo não o repete.
+    list.retain(|other| other.name != group.name || other.paths != group.paths);
+    list.push(group);
+    set("closed_groups", &format_closed(&list));
+}
+
+pub fn remove_closed_group(index: usize) {
+    let mut list = closed_groups();
+    if index < list.len() {
+        list.remove(index);
+        set("closed_groups", &format_closed(&list));
+    }
+}
+
+/// Um grupo por linha: nome, cor e caminhos, separados por tabulação. Caminhos do Windows não
+/// podem ter tabulação nem quebra de linha; no nome, elas viram espaço.
+fn format_closed(list: &[ClosedGroup]) -> String {
+    let line = |g: &ClosedGroup| {
+        let name = g.name.replace(['\t', '\n', '\r'], " ");
+        [name, g.color.to_string()].into_iter().chain(g.paths.iter().cloned()).collect::<Vec<_>>().join("\t")
+    };
+    list.iter().map(line).collect::<Vec<_>>().join("\n")
+}
+
+fn parse_closed(text: &str) -> Vec<ClosedGroup> {
+    let group = |line: &str| {
+        let mut parts = line.split('\t');
+        let name = parts.next()?.to_owned();
+        let color = parts.next()?.parse().ok()?;
+        Some(ClosedGroup { name, color, paths: parts.map(Into::into).collect() })
+    };
+    text.lines().filter_map(group).collect()
+}
+
 /// Caminhos do Windows não diferenciam maiúsculas.
 pub fn same_path(a: &Path, b: &Path) -> bool {
     a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
@@ -325,6 +375,19 @@ pub fn absolute(arg: &OsStr) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closed_groups_round_trip() {
+        let list = vec![
+            ClosedGroup { name: "Trabalho\tcasa".into(), color: 3, paths: vec!["C:\\a b.txt".into(), "D:\\c.md".into()] },
+            ClosedGroup { name: String::new(), color: 0, paths: vec!["C:\\x.txt".into()] },
+        ];
+        let back = parse_closed(&format_closed(&list));
+        assert_eq!(back[0].name, "Trabalho casa");
+        assert_eq!(back[0].paths, list[0].paths);
+        assert_eq!(back[1], list[1]);
+        assert!(parse_closed("").is_empty());
+    }
 
     #[test]
     fn favorites_keep_their_order_and_ignore_case() {

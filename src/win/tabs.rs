@@ -598,6 +598,16 @@ pub unsafe fn reload(ui: Ui) -> io::Result<()> {
 
 /// Tira a aba sem perguntar nada. Sempre sobra pelo menos uma.
 unsafe fn remove(ui: Ui, index: usize) {
+    // Fechar a última aba de um grupo favorito fecha o grupo: ele fica guardado para voltar.
+    let ending = TABS.with_borrow(|tabs| {
+        let group = tabs[index].group?;
+        let alone = tabs.iter().filter(|t| t.group == Some(group)).count() == 1;
+        let path = tabs[index].path.as_ref()?.to_str()?.to_owned();
+        alone.then_some((group, path))
+    });
+    if let Some((group, path)) = ending {
+        remember_group(group, vec![path]);
+    }
     let (tab, left) = TABS.with_borrow_mut(|tabs| (tabs.remove(index), tabs.len()));
     let active = ACTIVE.get();
     if left == 0 {
@@ -945,13 +955,97 @@ unsafe fn open_in_group(ui: Ui, group: i64) {
 
 /// Fecha as abas do grupo, perguntando sobre as não salvas. Para no primeiro "Cancelar".
 unsafe fn close_group(ui: Ui, group: i64) {
-    let ids: Vec<i64> = TABS.with_borrow(|tabs| tabs.iter().filter(|t| t.group == Some(group)).map(|t| t.id).collect());
+    let (ids, paths): (Vec<i64>, Vec<Option<String>>) = TABS.with_borrow(|tabs| {
+        let path = |t: &Tab| t.path.as_ref().and_then(|p| p.to_str()).map(Into::into);
+        tabs.iter().filter(|t| t.group == Some(group)).map(|t| (t.id, path(t))).unzip()
+    });
+    // Enquanto fecha, o grupo deixa de ser favorito, para `remove` não guardá-lo só com a última aba.
+    let favorite = set_favorite_flag(group, false);
     for id in ids {
         if let Some(index) = index_of(id) {
             if !close_tab(ui, index) {
+                // "Cancelar": o grupo continua aberto.
+                set_favorite_flag(group, favorite);
                 return;
             }
         }
+    }
+    if favorite {
+        set_favorite_flag(group, true);
+        remember_group(group, paths.into_iter().flatten().collect());
+        sidebar::refresh();
+    }
+}
+
+/// Muda a marca de favorito sem mais nada e devolve a anterior.
+fn set_favorite_flag(group: i64, on: bool) -> bool {
+    GROUPS.with_borrow_mut(|groups| {
+        groups.iter_mut().find(|g| g.id == group).map(|g| std::mem::replace(&mut g.favorite, on)).unwrap_or(false)
+    })
+}
+
+/// Guarda um grupo favorito que está sendo fechado, para a barra lateral poder reabri-lo.
+/// Só os arquivos salvos voltam; um grupo só de rascunhos não é guardado.
+fn remember_group(group: i64, paths: Vec<String>) {
+    let found = GROUPS.with_borrow(|groups| groups.iter().find(|g| g.id == group && g.favorite).map(|g| (g.name.clone(), g.color)));
+    if let (Some((name, color)), false) = (found, paths.is_empty()) {
+        session::add_closed_group(session::ClosedGroup { name, color, paths });
+        unsafe { sidebar::reload() };
+    }
+}
+
+/// Reabre um grupo favorito fechado (índice em `session::closed_groups`), com os arquivos que
+/// ainda existem. Um arquivo que já está aberto vem para o grupo.
+pub unsafe fn reopen_group(ui: Ui, index: usize) {
+    let Some(closed) = session::closed_groups().into_iter().nth(index) else {
+        return;
+    };
+    let (found, missing): (Vec<PathBuf>, Vec<PathBuf>) = closed.paths.iter().map(PathBuf::from).partition(|p| p.exists());
+    if found.is_empty() {
+        let text = "Nenhum arquivo deste grupo foi encontrado.\n\nRemover o grupo dos favoritos?";
+        if message(ui.main, text, MB_ICONQUESTION | MB_YESNO) == IDYES {
+            session::remove_closed_group(index);
+            sidebar::reload();
+        }
+        return;
+    }
+    let mut ids = Vec::new();
+    for path in &found {
+        open_path(ui, path);
+        let id = active_id();
+        if with(|tab| tab.path.as_deref().is_some_and(|p| session::same_path(p, path))) && !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    if ids.is_empty() {
+        return;
+    }
+    let id = new_id();
+    let group = Group { id, name: closed.name, color: closed.color, collapsed: false, favorite: true, listed: true };
+    GROUPS.with_borrow_mut(|groups| groups.push(group));
+    rearrange(|tabs| {
+        // As abas vão para o grupo na ordem em que estavam nele.
+        let mut moving: Vec<Tab> = Vec::new();
+        for wanted in &ids {
+            if let Some(at) = tabs.iter().position(|t| t.id == *wanted) {
+                moving.push(tabs.remove(at));
+            }
+        }
+        let at = tabs.len();
+        for mut tab in moving.into_iter().rev() {
+            tab.group = Some(id);
+            tabs.insert(at, tab);
+        }
+    });
+    session::remove_closed_group(index);
+    sidebar::reload();
+    regrouped(ui);
+    if let Some(index) = ids.first().copied().and_then(index_of) {
+        activate(ui, index);
+    }
+    if !missing.is_empty() {
+        let list: Vec<String> = missing.iter().map(|p| p.display().to_string()).collect();
+        message(ui.main, &format!("Estes arquivos do grupo não foram encontrados:\n\n{}", list.join("\n")), MB_ICONINFORMATION);
     }
 }
 

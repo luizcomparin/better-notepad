@@ -25,6 +25,7 @@ const MAX_WIDTH: i32 = 600;
 const OPEN: usize = 1;
 const SHOW_IN_FOLDER: usize = 2;
 const REMOVE: usize = 3;
+const REOPEN: usize = 4;
 
 /// Um arquivo favorito, como mostrado na lista.
 struct Favorite {
@@ -41,6 +42,8 @@ enum Row {
     Group { id: i64, name: String, color: COLORREF, listed: bool, count: usize },
     /// Aba de um grupo favorito: some da lista quando sai do grupo.
     GroupTab { id: i64, name: String, color: COLORREF },
+    /// Grupo favorito que foi fechado (índice em `CLOSED`); um clique o reabre.
+    Closed { index: usize, name: String, count: usize },
     /// Índice em `FAVORITES`.
     File(usize),
 }
@@ -63,6 +66,8 @@ thread_local! {
     /// Seção "Favoritos" recolhida.
     static COLLAPSED: Cell<bool> = const { Cell::new(false) };
     static FAVORITES: RefCell<Vec<Favorite>> = const { RefCell::new(Vec::new()) };
+    /// Grupos favoritos fechados, de todas as janelas.
+    static CLOSED: RefCell<Vec<session::ClosedGroup>> = const { RefCell::new(Vec::new()) };
     static HOT: Cell<Option<Spot>> = const { Cell::new(None) };
     static PRESSED: Cell<Option<Spot>> = const { Cell::new(None) };
     /// Arrastando a borda: x do mouse e largura no início.
@@ -108,6 +113,7 @@ pub unsafe fn reload() {
         })
         .collect();
     FAVORITES.set(favorites);
+    CLOSED.set(session::closed_groups());
     refresh();
 }
 
@@ -192,6 +198,12 @@ fn rows() -> Vec<Row> {
             rows.extend(group.tabs.into_iter().map(|(id, name)| Row::GroupTab { id, name, color }));
         }
     }
+    CLOSED.with_borrow(|closed| {
+        for (index, group) in closed.iter().enumerate() {
+            let name = if group.name.is_empty() { "(sem nome)".to_owned() } else { group.name.clone() };
+            rows.push(Row::Closed { index, name, count: group.paths.len() });
+        }
+    });
     rows.extend((0..FAVORITES.with_borrow(Vec::len)).map(Row::File));
     rows
 }
@@ -315,6 +327,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                         SetFocus(ui.view());
                     }
                     Some(&Row::File(file)) => open(ui, file),
+                    Some(&Row::Closed { index, .. }) => {
+                        tabs::reopen_group(ui, index);
+                        SetFocus(ui.view());
+                    }
                     None => {}
                 },
                 _ => {}
@@ -329,6 +345,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                 match rows().get(index) {
                     Some(&Row::Group { id, .. }) => group_menu(ui, id, x, y),
                     Some(&Row::File(file)) => item_menu(ui, file, x, y),
+                    Some(&Row::Closed { index, .. }) => closed_menu(ui, index, x, y),
                     _ => {}
                 }
             }
@@ -375,6 +392,24 @@ unsafe fn group_menu(ui: Ui, group: i64, x: i32, y: i32) {
     AppendMenuW(menu, MF_STRING, REMOVE, w!("Remover dos favoritos"));
     if popup(ui, menu, x, y) == REMOVE {
         tabs::set_group_favorite(ui, group, false);
+    }
+}
+
+unsafe fn closed_menu(ui: Ui, index: usize, x: i32, y: i32) {
+    let menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING, REOPEN, w!("Reabrir o grupo"));
+    AppendMenuW(menu, MF_SEPARATOR, 0, null());
+    AppendMenuW(menu, MF_STRING, REMOVE, w!("Remover dos favoritos"));
+    match popup(ui, menu, x, y) {
+        REOPEN => {
+            tabs::reopen_group(ui, index);
+            SetFocus(ui.view());
+        }
+        REMOVE => {
+            session::remove_closed_group(index);
+            reload();
+        }
+        _ => {}
     }
 }
 
@@ -432,7 +467,7 @@ unsafe fn paint(ui: Ui, hwnd: HWND, dc: HDC) {
     }
     let chevron = RECT { left: padding / 2, right: padding / 2 + scale(ui, 20), ..header };
     icon(if COLLAPSED.get() { "\u{E76C}" } else { "\u{E70D}" }, chevron, colors.bar_text);
-    let count = FAVORITES.with_borrow(Vec::len) + tabs::favorite_groups().len();
+    let count = FAVORITES.with_borrow(Vec::len) + tabs::favorite_groups().len() + CLOSED.with_borrow(Vec::len);
     let title = if count > 0 { format!("FAVORITOS ({count})") } else { "FAVORITOS".to_owned() };
     text(&title, RECT { left: chevron.right + scale(ui, 4), ..header }, colors.bar_text, DT_LEFT | line);
     top = header.bottom;
@@ -485,6 +520,19 @@ unsafe fn paint(ui: Ui, hwnd: HWND, dc: HDC) {
                         let tabs = if count == 1 { "1 aba".to_owned() } else { format!("{count} abas") };
                         let room = RECT { left: star.right + scale(ui, 6), right: edge - padding, ..rect };
                         name_and_note(room, name, color, &tabs);
+                        continue;
+                    }
+                    Row::Closed { ref name, count, index: closed } => {
+                        background(&rect, index, false);
+                        let color = CLOSED.with_borrow(|list| theme::group_color(list[closed].color));
+                        // Sem seta: o grupo não abre aqui, só reabre nas abas.
+                        let mark = RECT { left: padding / 2, right: padding / 2 + scale(ui, 20), ..rect };
+                        icon("\u{E81C}", mark, colors.disabled);
+                        let star = star_at(mark.right, &rect);
+                        icon("\u{E735}", star, theme::star());
+                        let files = if count == 1 { "fechado · 1 arquivo".to_owned() } else { format!("fechado · {count} arquivos") };
+                        let room = RECT { left: star.right + scale(ui, 6), right: edge - padding, ..rect };
+                        name_and_note(room, name, color, &files);
                         continue;
                     }
                     Row::GroupTab { id, ref name, color } => {
