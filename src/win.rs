@@ -281,7 +281,22 @@ pub fn run() {
         ];
         let table = CreateAcceleratorTableW(accels.as_ptr(), accels.len() as i32);
         let mut msg: MSG = zeroed();
-        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+        let mut errors = 0u32;
+        loop {
+            // Só WM_QUIT (0) encerra. O -1 é um erro passageiro: com o navegador compartilhando
+            // a tela, ele veio com "handle de janela inválido" e o app fechava sozinho.
+            match GetMessageW(&mut msg, null_mut(), 0, 0) {
+                0 => break,
+                -1 => {
+                    errors = errors.saturating_add(1);
+                    // Se o erro se repetir sem parar, não prende o processador.
+                    if errors > 100 {
+                        windows_sys::Win32::System::Threading::Sleep(10);
+                    }
+                    continue;
+                }
+                _ => errors = 0,
+            }
             let handled = find::key(ui, &msg)
                 || tabs::wheel(ui, &msg)
                 || sidebar::wheel(&msg)

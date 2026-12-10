@@ -61,6 +61,7 @@
 - **Não use `i32::MAX` em `InvalidateRect`.** O retângulo estoura ao ser convertido para a tela, e nada é redesenhado.
 - **Janela criada já na posição salva.** Movê-la depois para um monitor com outra escala dispararia `WM_DPICHANGED`, e ela cresceria a cada abertura.
 - **Janela ocupada com um diálogo** recusa arquivos de outros processos (`session::receive`). Nesse caso o arquivo abre em outra janela.
+- **`GetMessageW` pode devolver -1 sem motivo nosso.** Com o navegador compartilhando a tela inteira, ele veio com o erro 1400 (handle de janela inválido) ao passar o mouse sobre o app. O loop `while GetMessageW(..) > 0` tratava isso como fim, e o app sumia com código de saída 0, sem registro de falha no Windows. Só o 0 (`WM_QUIT`) encerra o loop; o -1 é ignorado. Uma saída com código 0 que ninguém pediu aponta para cá.
 - **Ordem no loop de mensagens:** `find::key` vem antes dos atalhos. Do contrário, Ctrl+A no campo de busca selecionaria o texto do editor, e F5 inseriria a data nele.
 - **Arrastar arquivos:** o Scintilla registra um receptor OLE próprio. `drop.rs` o troca por um nosso, que trata arquivos e repassa o resto, para continuar sendo possível arrastar texto. O original vem da propriedade `OleDropTargetInterface`, que não é documentada; sem ela, só arquivos funcionam. Fora do editor vale o `WM_DROPFILES`.
 - **Disco de rede:** consultar um caminho fora do ar congela a thread por segundos. Não faça isso em timer.
