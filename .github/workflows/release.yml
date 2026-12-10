@@ -1,0 +1,47 @@
+# Publica uma versão com o instalador e o .exe portátil ao enviar uma tag vX.Y.Z:
+#   1. mude `version` no Cargo.toml e rode `cargo build` (atualiza o Cargo.lock)
+#   2. git commit -am "Versão X.Y.Z" && git tag vX.Y.Z && git push origin main vX.Y.Z
+# Ver docs/README.md, "Publicar uma versão".
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write # criar a release e anexar os arquivos
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Conferir versão da tag × Cargo.toml
+        shell: bash
+        run: |
+          versao="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          if [ "$versao" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::A tag $GITHUB_REF_NAME não bate com a versão do Cargo.toml ($versao)"
+            exit 1
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test
+      - run: cargo build --release
+
+      - name: Instalar o Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: Gerar o instalador
+        run: powershell -ExecutionPolicy Bypass -File instalar.ps1 -SemCompilar -SoGerar
+
+      - name: Criar release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Better Notepad ${{ github.ref_name }}
+          generate_release_notes: true
+          files: |
+            target/instalador/BetterNotepad-Setup.exe
+            target/release/better-notepad.exe

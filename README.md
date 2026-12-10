@@ -11,7 +11,11 @@ Substituto leve do Bloco de Notas para Windows 11 (64 bits; deve funcionar no Wi
 
 A interface é em português.
 
+![Better Notepad com duas abas, um arquivo Markdown e a barra lateral](site/screenshot.png)
+
 ## Instalar
+
+Página do app: **https://luizcomparin.github.io/better-notepad/**
 
 1. Baixe o `BetterNotepad-Setup.exe` da [última versão](https://github.com/luizcomparin/better-notepad/releases/latest).
 2. Execute-o. Ele instala só para o seu usuário e não pede senha de administrador.

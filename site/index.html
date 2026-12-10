@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Better Notepad</title>
+  <meta name="description" content="Substituto leve do Bloco de Notas para Windows, com abas, rascunhos que voltam ao reabrir e Markdown. Gratuito e de código aberto.">
+  <link rel="icon" href="icon.png">
+  <style>
+    :root {
+      --bg: #f7f8fa;
+      --surface: #ffffff;
+      --text: #111827;
+      --muted: #5b6472;
+      --border: #e3e6eb;
+      --accent: #4f46e5;
+      --accent-hover: #4338ca;
+      --accent-text: #ffffff;
+      --code-bg: #eef1f5;
+      --warn-bg: #fff7e6;
+      --warn-border: #f5d28a;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0d1117;
+        --surface: #161b22;
+        --text: #e6edf3;
+        --muted: #9aa4b2;
+        --border: #2a313c;
+        --accent: #818cf8;
+        --accent-hover: #a5b4fc;
+        --accent-text: #0b0b24;
+        --code-bg: #1f2630;
+        --warn-bg: #2a2214;
+        --warn-border: #6b5222;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+    a { color: var(--accent); }
+    .wrap { max-width: 880px; margin: 0 auto; padding: 0 16px; }
+    header.hero { padding: 64px 0 40px; text-align: center; }
+    .hero img.logo { width: 96px; height: 96px; }
+    .hero h1 { font-size: 2.4rem; margin: 12px 0 4px; letter-spacing: -0.02em; }
+    .hero p.tagline { font-size: 1.15rem; color: var(--muted); margin: 0 auto 28px; max-width: 580px; }
+    .buttons { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+    .btn {
+      display: inline-flex; flex-direction: column; align-items: center;
+      padding: 14px 26px; border-radius: 10px; text-decoration: none; font-weight: 600;
+      border: 1px solid var(--border); color: var(--text); background: var(--surface);
+    }
+    .btn small { font-weight: 400; font-size: 0.8rem; color: var(--muted); }
+    .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+    .btn.primary small { color: inherit; opacity: 0.85; }
+    .btn.primary:hover { background: var(--accent-hover); }
+    .btn:not(.primary):hover { border-color: var(--accent); }
+    .meta { margin-top: 14px; font-size: 0.9rem; color: var(--muted); }
+    .shot { margin: 8px 0 48px; }
+    .shot img { width: 100%; border-radius: 10px; border: 1px solid var(--border); display: block; }
+    section { padding: 28px 0; border-top: 1px solid var(--border); }
+    h2 { font-size: 1.4rem; margin: 0 0 16px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+    .card strong { display: block; margin-bottom: 2px; }
+    .card span { color: var(--muted); font-size: 0.95rem; }
+    ol.steps { padding-left: 22px; }
+    ol.steps li { margin-bottom: 10px; }
+    .note { background: var(--warn-bg); border: 1px solid var(--warn-border); border-radius: 10px; padding: 12px 16px; font-size: 0.95rem; }
+    code, kbd { background: var(--code-bg); padding: 1px 6px; border-radius: 4px; font-size: 0.9em; overflow-wrap: anywhere; }
+    kbd { font-family: inherit; }
+    details { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px 16px; margin-bottom: 10px; }
+    summary { cursor: pointer; font-weight: 600; }
+    footer { padding: 32px 0 48px; border-top: 1px solid var(--border); color: var(--muted); font-size: 0.9rem; text-align: center; }
+    @media (max-width: 520px) {
+      .hero h1 { font-size: 1.9rem; }
+      .btn { width: 100%; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="hero">
+      <img class="logo" src="icon.png" alt="">
+      <h1>Better Notepad</h1>
+      <p class="tagline">O Bloco de Notas, mais leve do que parece e com o que faltava: abas, rascunhos que voltam ao reabrir e Markdown. Gratuito, de código aberto e sem anúncios.</p>
+      <div class="buttons">
+        <a class="btn primary" id="dl-setup" href="https://github.com/luizcomparin/better-notepad/releases/latest/download/BetterNotepad-Setup.exe">
+          Baixar instalador
+          <small>Windows 11 · 64 bits</small>
+        </a>
+        <a class="btn" id="dl-portable" href="https://github.com/luizcomparin/better-notepad/releases/latest/download/better-notepad.exe">
+          Versão portátil
+          <small>arquivo único, sem instalar</small>
+        </a>
+      </div>
+      <p class="meta" id="release-meta">&nbsp;</p>
+    </header>
+
+    <div class="shot"><img src="screenshot.png" alt="Tela do Better Notepad com duas abas, um arquivo Markdown colorido e a barra lateral com favoritos e uma pasta fixada" onerror="this.parentElement.remove()"></div>
+
+    <section>
+      <h2>O que ele faz</h2>
+      <div class="grid">
+        <div class="card"><strong>Leve de verdade</strong><span>Um arquivo de menos de 3 MB, sem nada para instalar junto. Abre na hora e usa menos de 20 MB de memória.</span></div>
+        <div class="card"><strong>Abas e rascunhos</strong><span>O texto é guardado sozinho, mesmo sem salvar: feche o app e tudo volta como estava. Agrupe abas por cor.</span></div>
+        <div class="card"><strong>Atalhos do VS Code</strong><span>Vários cursores, <kbd>Ctrl+D</kbd>, mover e duplicar linhas com <kbd>Alt</kbd> e as setas.</span></div>
+        <div class="card"><strong>Markdown</strong><span>Cores no texto, visão formatada com <kbd>Ctrl+Shift+V</kbd> e uma barra com negrito, listas, tabelas e links.</span></div>
+        <div class="card"><strong>Imagens no texto</strong><span>Arraste ou cole uma imagem: ela vira um selo que abre a imagem com um clique.</span></div>
+        <div class="card"><strong>Barra lateral</strong><span>Arquivos favoritos e pastas fixadas, navegáveis em árvore. Tema claro e escuro.</span></div>
+      </div>
+    </section>
+
+    <section>
+      <h2>Como instalar</h2>
+      <ol class="steps">
+        <li>Clique em <strong>Baixar instalador</strong> e abra o arquivo <code>BetterNotepad-Setup.exe</code>.</li>
+        <li>Se aparecer <em>"O Windows protegeu o computador"</em>, clique em <strong>Mais informações</strong> → <strong>Executar assim mesmo</strong> (veja o aviso abaixo).</li>
+        <li>Siga o instalador. Ele instala só para o seu usuário, sem pedir senha de administrador, e cria o atalho no Menu Iniciar.</li>
+        <li>Para abrir <code>.txt</code> com ele por padrão: clique com o botão direito num <code>.txt</code> → <strong>Abrir com</strong> → <strong>Escolher outro aplicativo</strong> → <strong>Better Notepad</strong> → <strong>Sempre</strong>.</li>
+      </ol>
+      <p class="note"><strong>Sobre o aviso do Windows:</strong> o app não tem assinatura digital paga, então o SmartScreen não o reconhece. O código é aberto e o instalador é gerado automaticamente pelo GitHub a partir dele. Se preferir, confira o código ou compile você mesmo.</p>
+    </section>
+
+    <section>
+      <h2>Perguntas frequentes</h2>
+      <details>
+        <summary>Instalador ou versão portátil?</summary>
+        <p>O <strong>instalador</strong> cria o atalho, coloca o app no "Abrir com" do Windows e tem desinstalador. A <strong>versão portátil</strong> é o mesmo programa num arquivo só, que roda sem instalar, mas não aparece no "Abrir com".</p>
+      </details>
+      <details>
+        <summary>Onde ficam as abas e os rascunhos?</summary>
+        <p>Em <code>%LOCALAPPDATA%\BetterNotepad</code>, no seu computador, sem criptografia. Nada é enviado para a internet: o app não acessa a rede nem coleta dados. A pasta continua lá depois de desinstalar.</p>
+      </details>
+      <details>
+        <summary>Como atualizar?</summary>
+        <p>Baixe e rode o instalador da versão nova, mesmo com o app aberto. As abas e os rascunhos continuam.</p>
+      </details>
+      <details>
+        <summary>Como desinstalar?</summary>
+        <p>Em <strong>Configurações</strong> → <strong>Aplicativos</strong> → <strong>Aplicativos instalados</strong> → <strong>Better Notepad</strong> → <strong>Desinstalar</strong>. Feche o app antes.</p>
+      </details>
+      <details>
+        <summary>Funciona no Windows 10, no Mac ou no Linux?</summary>
+        <p>Foi feito para o Windows 11 de 64 bits. Deve funcionar no Windows 10, mas ainda não foi testado nele. Mac e Linux, por enquanto, não.</p>
+      </details>
+      <details>
+        <summary>É gratuito mesmo?</summary>
+        <p>Sim. O app é de código aberto (licença MIT) e usa o editor <a href="https://scintilla.org/">Scintilla</a> e o <a href="https://sqlite.org/">SQLite</a>, também gratuitos.</p>
+      </details>
+      <details>
+        <summary>Achei um problema. Onde aviso?</summary>
+        <p>Em <a href="https://github.com/luizcomparin/better-notepad/issues">Reportar um problema</a>. Se o app fechou com um erro, anexe o arquivo <code>erro.log</code> da pasta <code>%LOCALAPPDATA%\BetterNotepad</code>.</p>
+      </details>
+    </section>
+
+    <footer>
+      <a href="https://github.com/luizcomparin/better-notepad">Código no GitHub</a> ·
+      <a href="https://github.com/luizcomparin/better-notepad/releases">Todas as versões</a> ·
+      <a href="https://github.com/luizcomparin/better-notepad/issues">Reportar um problema</a>
+      <br>Licença MIT · feito em Rust, com Scintilla e SQLite
+    </footer>
+  </div>
+
+  <script>
+    // Mostra versão, data e tamanho do último release (API pública do GitHub, sem token).
+    // Se ainda não houver release, os botões levam para a página de releases.
+    (async () => {
+      const meta = document.getElementById('release-meta')
+      const releasesUrl = 'https://github.com/luizcomparin/better-notepad/releases'
+      try {
+        const res = await fetch('https://api.github.com/repos/luizcomparin/better-notepad/releases/latest')
+        if (res.status === 404) {
+          meta.textContent = 'Ainda não há uma versão publicada.'
+          for (const id of ['dl-setup', 'dl-portable']) document.getElementById(id).href = releasesUrl
+          return
+        }
+        if (!res.ok) return
+        const rel = await res.json()
+        const size = (name) => {
+          const a = (rel.assets || []).find((x) => x.name === name)
+          return a ? ` · ${(a.size / 1048576).toFixed(1).replace('.', ',')} MB` : ''
+        }
+        const date = new Date(rel.published_at).toLocaleDateString('pt-BR')
+        meta.textContent = `Versão ${rel.tag_name.replace(/^v/, '')} · ${date}${size('BetterNotepad-Setup.exe')}`
+      } catch {
+        // sem rede ou limite da API: os links diretos continuam funcionando
+      }
+    })()
+  </script>
+</body>
+</html>

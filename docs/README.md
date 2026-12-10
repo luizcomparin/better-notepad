@@ -66,6 +66,8 @@ O usuário achou a abertura rápida. A meta de 50 ms não foi atingida, e quase 
 | `instalador.iss` | Instalador (Inno Setup), por usuário: copia o `.exe`, cria o atalho, registra os tipos de arquivo e desinstala. Gera `target/instalador/BetterNotepad-Setup.exe` |
 | `instalar.ps1` | Compila o app e o instalador e instala (ou atualiza, ou desinstala) na máquina de quem desenvolve |
 | `LICENSE`, `THIRD_PARTY_NOTICES.md` | Licença MIT e licenças do Scintilla e das dependências |
+| `site/` | Página de download (GitHub Pages): `index.html`, ícone e captura de tela |
+| `.github/workflows/` | `ci.yml` (testes e clippy a cada push), `release.yml` (versão publicada a cada tag `v*`) e `pages.yml` (publica `site/`) |
 
 ## Onde mexer
 
@@ -97,6 +99,17 @@ powershell -ExecutionPolicy Bypass -File instalar.ps1
 O build fica em `target/release/better-notepad.exe`. O usuário usa a cópia instalada em `%LOCALAPPDATA%\Programs\BetterNotepad`, então **depois de cada push com mudanças no app, rode `instalar.ps1`**: ele compila em release, gera o instalador (`target/instalador/BetterNotepad-Setup.exe`) e o roda em modo silencioso, o que troca o `.exe` instalado mesmo com o app aberto. Com `-SoGerar` ele só gera o instalador (é esse arquivo que vai para outras pessoas). Com `-Teste` tudo vale para uma variante de teste, com outro nome, pasta e chaves de registro: use para testar o instalador sem tocar na instalação do usuário, e `-Teste -Desinstalar` para removê-la. Se o `cargo` não for encontrado, ele está em `%USERPROFILE%\.cargo\bin`; o Inno Setup, em `%LOCALAPPDATA%\Programs\Inno Setup 6` (`winget install JRSoftware.InnoSetup`).
 
 A versão fica só no `Cargo.toml`: o `build.rs` a passa para o `.exe`, e o `instalar.ps1` para o instalador.
+
+### Publicar uma versão
+
+Só quando o usuário pedir. Mude `version` no `Cargo.toml`, rode `cargo build` (atualiza o `Cargo.lock`), faça o commit e envie a tag:
+
+```
+git tag vX.Y.Z
+git push origin main vX.Y.Z
+```
+
+O `release.yml` confere se a tag bate com o `Cargo.toml`, roda os testes, compila, gera o instalador e cria a Release no GitHub com `BetterNotepad-Setup.exe` e `better-notepad.exe` (portátil), com as notas geradas a partir dos commits. A página (`site/`) baixa sempre da última Release, por links que não mudam (`releases/latest/download/...`), e mostra versão, data e tamanho lendo a API do GitHub. Mudanças em `site/` vão ao ar sozinhas pelo `pages.yml`.
 
 Antes de abrir o app para testar, leia [Testar o app de verdade](notas.md#testar-o-app-de-verdade).
 

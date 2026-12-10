@@ -4,12 +4,8 @@ Nada aqui está aprovado só por estar na lista: confirme com o usuário antes d
 
 ## Pendente
 
-**Publicação** (plano aprovado pelo usuário em dezembro de 2026; o repositório vai ficar público, com o instalador baixado numa página estática). Feito: licença MIT e avisos de terceiros, metadados no `Cargo.toml`, README para quem chega, histórico reescrito sem o e-mail do usuário (agora o noreply do GitHub), instalador Inno Setup, versão 1.0.0 no `.exe`, menu Ajuda (Site do projeto, Sobre) e aviso com `erro.log` quando o app falha. Falta:
+**Publicação** (plano aprovado pelo usuário em dezembro de 2026; o repositório vai ficar público, com o instalador baixado numa página estática). Feito: licença MIT e avisos de terceiros, metadados no `Cargo.toml`, README para quem chega, histórico reescrito sem o e-mail do usuário (agora o noreply do GitHub), instalador Inno Setup, versão 1.0.0 no `.exe`, menu Ajuda (Site do projeto, Sobre), aviso com `erro.log` quando o app falha, workflows de CI, Release e Pages, a página em `site/` (no mesmo molde da do yt-dlp-ui, outro projeto do usuário) com captura de tela, e a Release v1.0.0. As notas de cada versão são geradas pelo GitHub a partir dos commits, no lugar de um `CHANGELOG.md`. Falta:
 
-- **Build automático (GitHub Actions):** a cada push, `cargo test`, `cargo clippy` e o build; a cada tag `v*`, compilar, gerar o instalador (o Inno não vem no runner: instalar pelo `choco`) e um `.zip` com o `.exe`, calcular o SHA-256 e criar a Release com os arquivos. Conferir se os testes do Scintilla, que criam janelas, rodam no runner; se não, marcá-los com `#[ignore]` só no CI.
-- **Página estática** no GitHub Pages, publicada por Actions a partir de uma pasta própria (`site/`), porque `docs/` é a documentação de desenvolvimento. Botão de download para `releases/latest/download/BetterNotepad-Setup.exe` (link que não muda), capturas de tela, recursos, requisitos, como passar pelo aviso do SmartScreen, privacidade e link do código. O Pages num repositório privado exige plano pago: só depois de o repositório ficar público.
-- **`CHANGELOG.md`** e a tag `v1.0.0`.
-- **Capturas de tela** para o README e a página (com `BETTER_NOTEPAD_DATA` e um texto de exemplo, avisando o usuário antes de abrir a janela).
 - Opcional: modelos de issue e um `CONTRIBUTING.md` curto; deixar o tom de `docs/` e do `CLAUDE.md` menos pessoal.
 - Depois do lançamento: assinatura pelo SignPath Foundation (grátis para código aberto, depende de aprovação), aviso de versão nova (opcional, para não pesar), pacote no winget, teste no Windows 10 e tradução da interface para o inglês (adiada pelo usuário).
 
