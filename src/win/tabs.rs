@@ -65,6 +65,8 @@ struct Group {
     favorite: bool,
     /// Aberto na barra lateral, mostrando as abas.
     listed: bool,
+    /// Ordem das abas na barra lateral (ids). As que não estão aqui vêm no fim, na ordem da barra de abas.
+    order: Vec<i64>,
 }
 
 /// Situação do arquivo no disco em relação ao que a aba leu ou gravou.
@@ -738,6 +740,7 @@ pub fn load_saved((saved, groups): (Vec<SavedTab>, Vec<SavedGroup>)) -> Option<u
         collapsed: g.collapsed,
         favorite: g.favorite,
         listed: g.listed,
+        order: g.order,
     };
     GROUPS.set(groups.into_iter().map(group).collect());
     TABS.set(saved.into_iter().map(Tab::from_saved).collect());
@@ -779,6 +782,7 @@ pub unsafe fn snapshot() -> (Vec<SavedTab>, Arrangement) {
             collapsed: g.collapsed,
             favorite: g.favorite,
             listed: g.listed,
+            order: g.order.clone(),
         };
         groups.iter().map(saved).collect()
     });
@@ -845,7 +849,7 @@ unsafe fn new_group(ui: Ui, tab: i64) {
     };
     let id = new_id();
     let color = free_color();
-    GROUPS.with_borrow_mut(|groups| groups.push(Group { id, name, color, collapsed: false, favorite: false, listed: false }));
+    GROUPS.with_borrow_mut(|groups| groups.push(Group { id, name, color, collapsed: false, favorite: false, listed: false, order: Vec::new() }));
     move_tab(ui, tab, Some(id));
 }
 
@@ -893,25 +897,54 @@ pub struct FavoriteGroup {
     pub color: COLORREF,
     /// Aberto na barra lateral.
     pub listed: bool,
-    /// Id e nome de cada aba do grupo, na ordem da barra de abas.
-    pub tabs: Vec<(i64, String)>,
+    /// Cada aba do grupo, na ordem da barra lateral.
+    pub tabs: Vec<GroupTab>,
+}
+
+pub struct GroupTab {
+    pub id: i64,
+    pub name: String,
+    pub path: Option<PathBuf>,
 }
 
 pub fn favorite_groups() -> Vec<FavoriteGroup> {
-    let groups: Vec<(i64, String, usize, bool)> = GROUPS
-        .with_borrow(|groups| groups.iter().filter(|g| g.favorite).map(|g| (g.id, g.name.clone(), g.color, g.listed)).collect());
+    let groups: Vec<(i64, String, usize, bool, Vec<i64>)> = GROUPS.with_borrow(|groups| {
+        groups.iter().filter(|g| g.favorite).map(|g| (g.id, g.name.clone(), g.color, g.listed, g.order.clone())).collect()
+    });
     TABS.with_borrow(|tabs| {
         groups
             .into_iter()
-            .map(|(id, name, color, listed)| FavoriteGroup {
-                id,
-                name,
-                color: theme::group_color(color),
-                listed,
-                tabs: tabs.iter().filter(|t| t.group == Some(id)).map(|t| (t.id, t.name())).collect(),
+            .map(|(id, name, color, listed, order)| {
+                let members: Vec<&Tab> = tabs.iter().filter(|t| t.group == Some(id)).collect();
+                let ids: Vec<i64> = members.iter().map(|t| t.id).collect();
+                let tabs = sidebar_order(&ids, &order)
+                    .into_iter()
+                    .filter_map(|tab| members.iter().find(|t| t.id == tab))
+                    .map(|t| GroupTab { id: t.id, name: t.name(), path: t.path.clone() })
+                    .collect();
+                FavoriteGroup { id, name, color: theme::group_color(color), listed, tabs }
             })
             .collect()
     })
+}
+
+/// Abas do grupo (na ordem da barra de abas) na ordem guardada para a barra lateral. As que não
+/// estão nela, como as que acabaram de entrar no grupo, vão para o fim.
+fn sidebar_order(strip: &[i64], order: &[i64]) -> Vec<i64> {
+    let known = order.iter().copied().filter(|id| strip.contains(id));
+    known.chain(strip.iter().copied().filter(|id| !order.contains(id))).collect()
+}
+
+/// Arrastar na barra lateral: leva a aba do grupo da posição `from` para `to`, sem mexer na
+/// barra de abas.
+pub unsafe fn move_in_sidebar(ui: Ui, group: i64, from: usize, to: usize) {
+    let Some(current) = favorite_groups().into_iter().find(|g| g.id == group) else {
+        return;
+    };
+    let order = session::moved(current.tabs.iter().map(|t| t.id).collect(), from, to);
+    GROUPS.with_borrow_mut(|groups| groups.iter_mut().filter(|g| g.id == group).for_each(|g| g.order = order.clone()));
+    sidebar::refresh();
+    session::schedule(ui, 0);
 }
 
 /// Id da aba ativa.
@@ -1021,7 +1054,8 @@ pub unsafe fn reopen_group(ui: Ui, index: usize) {
         return;
     }
     let id = new_id();
-    let group = Group { id, name: closed.name, color: closed.color, collapsed: false, favorite: true, listed: true };
+    let group =
+        Group { id, name: closed.name, color: closed.color, collapsed: false, favorite: true, listed: true, order: Vec::new() };
     GROUPS.with_borrow_mut(|groups| groups.push(group));
     rearrange(|tabs| {
         // As abas vão para o grupo na ordem em que estavam nele.
@@ -2145,6 +2179,8 @@ mod tests {
     #[test]
     fn collapsed_groups_show_name_and_count() {
         assert_eq!(pill_label("Ideias", 3), "Ideias (3)");
+        assert_eq!(sidebar_order(&[1, 2, 3, 4], &[3, 9, 1]), [3, 1, 2, 4]);
+        assert_eq!(sidebar_order(&[1, 2], &[]), [1, 2]);
         assert_eq!(pill_label("", 1), "1 aba");
         assert_eq!(pill_label("", 2), "2 abas");
     }

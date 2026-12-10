@@ -41,11 +41,23 @@ enum Row {
     /// Grupo favorito; aberto (`listed`), é seguido pelas abas dele.
     Group { id: i64, name: String, color: COLORREF, listed: bool, count: usize },
     /// Aba de um grupo favorito: some da lista quando sai do grupo.
-    GroupTab { id: i64, name: String, color: COLORREF },
+    GroupTab { id: i64, group: i64, name: String, color: COLORREF, path: Option<PathBuf> },
     /// Grupo favorito que foi fechado (índice em `CLOSED`); um clique o reabre.
     Closed { index: usize, name: String, count: usize },
     /// Índice em `FAVORITES`.
     File(usize),
+}
+
+/// Linha sendo arrastada para mudar de lugar.
+#[derive(Clone, Copy)]
+struct Drag {
+    /// Índice em `rows()` da linha arrastada.
+    row: usize,
+    /// y do mouse ao apertar e agora.
+    start: i32,
+    y: i32,
+    /// Já andou o bastante para ser um arrasto, e não um clique.
+    moving: bool,
 }
 
 /// Parte da barra sob o mouse.
@@ -72,6 +84,7 @@ thread_local! {
     static PRESSED: Cell<Option<Spot>> = const { Cell::new(None) };
     /// Arrastando a borda: x do mouse e largura no início.
     static RESIZING: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
+    static DRAG: Cell<Option<Drag>> = const { Cell::new(None) };
     static SCROLL: Cell<i32> = const { Cell::new(0) };
 }
 
@@ -195,7 +208,8 @@ fn rows() -> Vec<Row> {
         let (id, color, listed, count) = (group.id, group.color, group.listed, group.tabs.len());
         rows.push(Row::Group { id, name, color, listed, count });
         if listed {
-            rows.extend(group.tabs.into_iter().map(|(id, name)| Row::GroupTab { id, name, color }));
+            let tab = |t: tabs::GroupTab| Row::GroupTab { id: t.id, group: id, name: t.name, color, path: t.path };
+            rows.extend(group.tabs.into_iter().map(tab));
         }
     }
     CLOSED.with_borrow(|closed| {
@@ -206,6 +220,52 @@ fn rows() -> Vec<Row> {
     });
     rows.extend((0..FAVORITES.with_borrow(Vec::len)).map(Row::File));
     rows
+}
+
+/// Linhas que podem trocar de lugar com a do índice: os arquivos entre si e as abas de um grupo
+/// dentro do grupo. Devolve a primeira e a última do bloco.
+fn block(rows: &[Row], index: usize) -> Option<(usize, usize)> {
+    let same = |row: &Row| match (&rows[index], row) {
+        (Row::File(_), Row::File(_)) => true,
+        (Row::GroupTab { group: a, .. }, Row::GroupTab { group: b, .. }) => a == b,
+        _ => false,
+    };
+    if !same(&rows[index]) {
+        return None;
+    }
+    let first = (0..=index).rev().take_while(|&i| same(&rows[i])).last()?;
+    let last = (index..rows.len()).take_while(|&i| same(&rows[i])).last()?;
+    Some((first, last))
+}
+
+/// Onde a linha arrastada cairia: primeira linha do bloco e posição dentro dele (0 a n).
+fn drop_slot(ui: Ui, rows: &[Row], drag: Drag) -> Option<(usize, usize)> {
+    let (first, last) = block(rows, drag.row)?;
+    let row = row_height(ui);
+    let y = drag.y + SCROLL.get() - header_height(ui) - first as i32 * row;
+    let slot = ((y + row / 2) / row).clamp(0, (last - first + 1) as i32);
+    Some((first, slot as usize))
+}
+
+/// Solta a linha arrastada no lugar indicado pelo mouse.
+unsafe fn drop_row(ui: Ui, drag: Drag) {
+    let rows = rows();
+    let Some((first, slot)) = drop_slot(ui, &rows, drag) else {
+        return;
+    };
+    let from = drag.row - first;
+    let to = if slot > from { slot - 1 } else { slot };
+    if to == from {
+        return;
+    }
+    match rows[drag.row] {
+        Row::File(_) => {
+            session::move_favorite(from, to);
+            reload();
+        }
+        Row::GroupTab { group, .. } => tabs::move_in_sidebar(ui, group, from, to),
+        _ => {}
+    }
 }
 
 /// Parte da barra no ponto (coordenadas da barra).
@@ -277,6 +337,15 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             return 1;
         }
         WM_MOUSEMOVE => {
+            if let Some(mut drag) = DRAG.get() {
+                drag.y = y;
+                drag.moving |= (y - drag.start).abs() > scale(ui, 4);
+                DRAG.set(Some(drag));
+                if drag.moving {
+                    refresh();
+                    return 0;
+                }
+            }
             if let Some((from, width)) = RESIZING.get() {
                 let dpi = scale(ui, 1000).max(1);
                 let width = (width + (x - from) * 1000 / dpi).clamp(MIN_WIDTH, MAX_WIDTH);
@@ -304,13 +373,24 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             if spot == Some(Spot::Edge) {
                 RESIZING.set(Some((x, WIDTH.get())));
             }
+            if let Some(Spot::Row(row)) = spot {
+                if block(&rows(), row).is_some() {
+                    DRAG.set(Some(Drag { row, start: y, y, moving: false }));
+                }
+            }
             PRESSED.set(spot);
             SetCapture(hwnd);
         }
         WM_LBUTTONUP => {
             let pressed = PRESSED.replace(None);
             let resized = RESIZING.replace(None).is_some();
+            let drag = DRAG.replace(None);
             ReleaseCapture();
+            if let Some(drag) = drag.filter(|d| d.moving) {
+                drop_row(ui, drag);
+                refresh();
+                return 0;
+            }
             if resized || pressed != spot_at(ui, x, y) {
                 return 0;
             }
@@ -339,6 +419,9 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
         WM_CAPTURECHANGED => {
             PRESSED.set(None);
             RESIZING.set(None);
+            if DRAG.replace(None).is_some_and(|d| d.moving) {
+                refresh();
+            }
         }
         WM_RBUTTONUP => {
             if let Some(Spot::Row(index)) = spot_at(ui, x, y) {
@@ -535,15 +618,25 @@ unsafe fn paint(ui: Ui, hwnd: HWND, dc: HDC) {
                         name_and_note(room, name, color, &files);
                         continue;
                     }
-                    Row::GroupTab { id, ref name, color } => {
+                    Row::GroupTab { id, ref name, color, ref path, .. } => {
                         let current = id == active_id;
                         background(&rect, index, current);
                         // Um traço da cor do grupo liga a aba a ele.
                         let x = padding / 2 + scale(ui, 10);
                         let mark = RECT { left: x, right: x + scale(ui, 2), top: rect.top + scale(ui, 3), bottom: rect.bottom - scale(ui, 3) };
                         theme::fill(memory, &mark, color);
-                        let room = RECT { left: x + scale(ui, 30), right: edge - padding, ..rect };
-                        text(name, room, if current { colors.text } else { colors.bar_text }, DT_LEFT | line);
+                        // A estrela só nas abas cujo arquivo também é favorito; o espaço fica nas outras.
+                        let star = star_at(x + scale(ui, 10), &rect);
+                        if path.as_deref().is_some_and(is_favorite) {
+                            icon("\u{E735}", star, theme::star());
+                        }
+                        let folder = path
+                            .as_deref()
+                            .and_then(Path::parent)
+                            .and_then(Path::file_name)
+                            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                        let room = RECT { left: star.right + scale(ui, 6), right: edge - padding, ..rect };
+                        name_and_note(room, name, if current { colors.text } else { colors.bar_text }, &folder);
                         continue;
                     }
                     Row::File(file) => &list[file],
@@ -558,6 +651,15 @@ unsafe fn paint(ui: Ui, hwnd: HWND, dc: HDC) {
                 name_and_note(room, &favorite.name, color, &favorite.folder);
             }
         });
+    }
+    // Onde a linha arrastada vai cair.
+    if let Some(drag) = DRAG.get().filter(|d| d.moving) {
+        if let Some((first, slot)) = drop_slot(ui, &rows(), drag) {
+            let y = header_height(ui) + (first + slot) as i32 * row_height(ui) - SCROLL.get();
+            let thickness = scale(ui, 2);
+            let mark = RECT { left: padding / 2, top: y - thickness / 2, right: edge - padding / 2, bottom: y - thickness / 2 + thickness };
+            theme::fill(memory, &mark, colors.text);
+        }
     }
     // Borda direita, que também é a alça para mudar a largura.
     let border = if hot == Some(Spot::Edge) || RESIZING.get().is_some() { colors.disabled } else { colors.line };

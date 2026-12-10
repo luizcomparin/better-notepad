@@ -188,6 +188,20 @@ pub fn set_favorite(path: &Path, on: bool) {
     }
 }
 
+/// Leva o favorito da posição `from` para `to` (arrastado na barra lateral).
+pub fn move_favorite(from: usize, to: usize) {
+    set("favorites", &moved(favorites(), from, to).join("\n"));
+}
+
+/// A lista com o item de `from` levado para `to`. Posições fora da lista não mudam nada.
+pub fn moved<T>(mut list: Vec<T>, from: usize, to: usize) -> Vec<T> {
+    if from < list.len() && to < list.len() {
+        let item = list.remove(from);
+        list.insert(to, item);
+    }
+    list
+}
+
 fn with_favorite(mut list: Vec<String>, path: &str, on: bool) -> Vec<String> {
     let present = list.iter().any(|other| same_path(Path::new(other), Path::new(path)));
     if on && !present {
@@ -375,6 +389,14 @@ pub fn absolute(arg: &OsStr) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moving_keeps_the_other_items_in_order() {
+        assert_eq!(moved(vec![1, 2, 3, 4], 0, 2), [2, 3, 1, 4]);
+        assert_eq!(moved(vec![1, 2, 3, 4], 3, 0), [4, 1, 2, 3]);
+        assert_eq!(moved(vec![1, 2, 3], 1, 1), [1, 2, 3]);
+        assert_eq!(moved(vec![1, 2, 3], 5, 0), [1, 2, 3]);
+    }
 
     #[test]
     fn closed_groups_round_trip() {
