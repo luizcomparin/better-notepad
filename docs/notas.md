@@ -50,6 +50,8 @@
 - **`SCI_STYLESETINVISIBLEREPRESENTATION` mostra um só caractere** no lugar de cada trecho invisível. Um trecho longo (mais de uns 100 bytes) ou partido pela seleção pode mostrar o caractere mais de uma vez.
 - **O texto que volta com o desfazer chega sem estilo**, até o próximo desenho. Em testes, chame `highlight::style_needed` antes de consultar estilos.
 - **Fonte diferente num estilo muda a altura de todas as linhas.** O ícone do selo usa a Segoe MDL2 Assets a 85% do tamanho para não aumentá-la.
+- **"\r" sozinho também é quebra de linha** para o Scintilla (arquivos antigos de Mac, ou um `WM_CHAR` 13 enviado por script). Quem conta linhas no texto interno, como o sumário, precisa contar igual, senão os números se desalinham.
+- **`SCI_GETCHARACTERPOINTER` dá o texto inteiro sem copiar** (`editor::with_bytes`), mas junta o texto num bloco só e o ponteiro vale só até a próxima mudança: não mexa no editor dentro do `with_bytes`.
 - **`SCI_SETIDENTIFIER` não serve de marcador:** é o ID da janela, e numa janela sem pai (como nos testes) ele não fica gravado. Use propriedade da janela.
 
 ## RichEdit (visão formatada)
@@ -58,6 +60,8 @@
 - **As estruturas de `richedit.h` são empacotadas em 4 bytes,** também em 64 bits. `ENLINK` com o layout normal lê o intervalo errado.
 - **O endereço de um link com nome** é texto oculto (`HYPERLINK "endereço"`) dentro do intervalo que o `EN_LINK` informa. Endereços soltos no texto são achados pelo próprio RichEdit e chegam sem esse trecho.
 - **Borda de parágrafo não aparece.** A barra das citações, a linha horizontal e o fundo dos blocos de código são células de tabela. Célula sem borda definida ganha uma grade clara: `cell_borders` pinta da cor do fundo os lados que não devem aparecer.
+- **Rolagem só é avisada com `ENM_SCROLL`** na máscara de eventos, como `EN_VSCROLL` num `WM_COMMAND` (com o handle no `lParam`), e só pela barra de rolagem e pela roda. O sumário também olha as teclas e a roda no loop de mensagens e espera a rolagem parar.
+- **Posições de caractere contam cada fim de parágrafo como um caractere** ("\r"), e `EM_GETTEXTRANGE` devolve o texto assim. É por ele que o sumário acha os títulos (`preview::paragraphs`).
 - **Arquivos grandes demoram:** 1 MB de Markdown cheio de tabelas e código leva uns 3 s no RichEdit (a conversão é 50 ms). Um README comum leva cerca de 0,1 s.
 
 ## Win32

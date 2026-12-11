@@ -1,7 +1,7 @@
 //! Visão formatada dos arquivos Markdown: um RichEdit só de leitura, um por janela,
 //! criado na primeira vez que alguém o usa (assim a abertura do app não paga por ele).
 
-use super::{drop, editor, scale, send, theme, Ui, ZOOM};
+use super::{drop, editor, outline, scale, send, theme, Ui, ZOOM};
 use crate::markdown;
 use std::cell::Cell;
 use std::mem::zeroed;
@@ -10,7 +10,7 @@ use windows_sys::core::w;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::InvalidateRect;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, LoadLibraryW};
-use windows_sys::Win32::UI::Controls::{EM_GETLINECOUNT, EM_LINESCROLL, EM_SETRECT, NMHDR};
+use windows_sys::Win32::UI::Controls::{EM_GETLINECOUNT, EM_GETRECT, EM_LINESCROLL, EM_SETRECT, NMHDR};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -30,6 +30,11 @@ pub const RENDER_TIMER: usize = 5;
 const MAX_WIDTH: i32 = 860;
 pub const EN_LINK: u32 = 0x070B;
 const ENM_LINK: isize = 0x0400_0000;
+const ENM_SCROLL: isize = 0x0000_0004;
+/// Aviso de rolagem (pela barra ou pela roda), num WM_COMMAND.
+pub const EN_VSCROLL: u16 = 0x0602;
+const EM_POSFROMCHAR: u32 = 0x00D6;
+const EM_CHARFROMPOS: u32 = 0x00D7;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -113,6 +118,62 @@ pub unsafe fn render(ui: Ui) {
     send(hwnd, EM_SETSCROLLPOS, 0, (&raw const scroll) as LPARAM);
     send(hwnd, WM_SETREDRAW, 1, 0);
     InvalidateRect(hwnd, null(), 1);
+    outline::preview_changed();
+}
+
+/// Os parágrafos do texto formatado: posição do começo (em caracteres) e texto.
+pub unsafe fn paragraphs() -> Vec<(i32, String)> {
+    let hwnd = PREVIEW.get();
+    if hwnd.is_null() {
+        return Vec::new();
+    }
+    let text = text_range(hwnd, CharRange { min: 0, max: -1 });
+    let mut list = Vec::new();
+    let mut at = 0;
+    for paragraph in text.split('\r') {
+        list.push((at, paragraph.to_owned()));
+        at += paragraph.encode_utf16().count() as i32 + 1;
+    }
+    list
+}
+
+/// Primeiro caractere à mostra no topo.
+/// Caractere um pouco abaixo do topo do texto (`below` pixels): o título que acabou de chegar ao
+/// topo, com o espaço antes dele, já conta.
+pub unsafe fn char_near_top(below: i32) -> i32 {
+    let hwnd = PREVIEW.get();
+    let mut text: RECT = zeroed();
+    send(hwnd, EM_GETRECT, 0, (&raw mut text) as LPARAM);
+    let point = POINT { x: text.left + 1, y: text.top + below };
+    send(hwnd, EM_CHARFROMPOS, 0, (&raw const point) as LPARAM) as i32
+}
+
+/// Posição vertical da rolagem, em pixels.
+pub unsafe fn scroll_y() -> i32 {
+    let mut scroll: POINT = zeroed();
+    send(PREVIEW.get(), EM_GETSCROLLPOS, 0, (&raw mut scroll) as LPARAM);
+    scroll.y
+}
+
+/// Rola até o caractere `at` ficar no topo.
+pub unsafe fn scroll_to_char(ui: Ui, at: i32) {
+    let hwnd = PREVIEW.get();
+    let mut point: POINT = zeroed();
+    send(hwnd, EM_POSFROMCHAR, (&raw mut point) as WPARAM, at as LPARAM);
+    let mut scroll: POINT = zeroed();
+    send(hwnd, EM_GETSCROLLPOS, 0, (&raw mut scroll) as LPARAM);
+    // Um respiro acima do título, que tem espaço antes dele.
+    scroll.y = (scroll.y + point.y - scale(ui, 16) - scale(ui, 8)).max(0);
+    send(hwnd, EM_SETSCROLLPOS, 0, (&raw const scroll) as LPARAM);
+}
+
+/// Rola até a proporção `fraction` (0 a 1) do texto.
+pub unsafe fn scroll_to_fraction(fraction: f32) {
+    let hwnd = PREVIEW.get();
+    let start = POINT { x: 0, y: 0 };
+    send(hwnd, EM_SETSCROLLPOS, 0, (&raw const start) as LPARAM);
+    let lines = send(hwnd, EM_GETLINECOUNT, 0, 0);
+    send(hwnd, EM_LINESCROLL, 0, (fraction.clamp(0.0, 1.0) * lines as f32) as isize);
 }
 
 /// Põe a visão no lugar do editor. O texto fica numa coluna centralizada de largura limitada.
@@ -155,7 +216,7 @@ unsafe fn create(parent: HWND) -> HWND {
     LoadLibraryW(w!("msftedit.dll"));
     let style = WS_CHILD | WS_VSCROLL | ES_MULTILINE as u32 | ES_READONLY as u32 | ES_AUTOVSCROLL as u32;
     let hwnd = CreateWindowExW(0, w!("RICHEDIT50W"), null(), style, 0, 0, 0, 0, parent, null_mut(), GetModuleHandleW(null()), null());
-    send(hwnd, EM_SETEVENTMASK, 0, ENM_LINK);
+    send(hwnd, EM_SETEVENTMASK, 0, ENM_LINK | ENM_SCROLL);
     send(hwnd, EM_AUTOURLDETECT, 1, 0);
     send(hwnd, EM_SETTYPOGRAPHYOPTIONS, TO_ADVANCEDTYPOGRAPHY, TO_ADVANCEDTYPOGRAPHY as isize);
     hwnd

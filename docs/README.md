@@ -21,7 +21,7 @@ Substituto do Bloco de Notas do Windows, o mais leve possível. A leveza é a pr
 - **Stack:** Rust, Win32 nativo (`windows-sys`), editor [Scintilla](https://scintilla.org) compilado junto, SQLite embutido (`rusqlite`). Markdown lido com `pulldown-cmark` e mostrado formatado num RichEdit do próprio Windows. Imagens lidas e gravadas pelo GDI+ do Windows.
 - **Plataforma:** Windows 11 x64. Linux e Mac são desejáveis no futuro.
 - **Idioma:** interface, comentários, commits e documentação em português; identificadores em inglês.
-- **Estado (dezembro de 2026):** v1 completa (paridade com o Bloco de Notas clássico, abas e sessão). Etapa 4, das modificações pedidas pelo usuário, em andamento: conforto nas abas, grupos de abas, arquivos e barra de busca, atalhos de edição do VS Code, Markdown (cores, visão formatada e barra de formatação), imagens no texto, instalação e barra lateral com favoritos e pastas fixadas prontos (ver [backlog.md](backlog.md)). Publicado (página e Releases no GitHub); a versão atual é a do `Cargo.toml`. A 1.0.0 trouxe instalador (Inno Setup), licença MIT, menu Ajuda e aviso de erro; a 1.1.0, o aviso de versão nova; a 1.2.0, números de linha, contador na busca e diálogos no tema escuro. O plano de publicação está em [backlog.md](backlog.md#pendente).
+- **Estado (dezembro de 2026):** v1 completa (paridade com o Bloco de Notas clássico, abas e sessão). Etapa 4, das modificações pedidas pelo usuário, em andamento: conforto nas abas, grupos de abas, arquivos e barra de busca, atalhos de edição do VS Code, Markdown (cores, visão formatada e barra de formatação), imagens no texto, instalação e barra lateral com favoritos e pastas fixadas, e sumário das seções, prontos (ver [backlog.md](backlog.md)). Publicado (página e Releases no GitHub); a versão atual é a do `Cargo.toml`. A 1.0.0 trouxe instalador (Inno Setup), licença MIT, menu Ajuda e aviso de erro; a 1.1.0, o aviso de versão nova; a 1.2.0, números de linha, contador na busca e diálogos no tema escuro. O plano de publicação está em [backlog.md](backlog.md#pendente).
 
 | | Meta | Última medição |
 |---|---|---|
@@ -39,6 +39,7 @@ O usuário achou a abertura rápida. A meta de 50 ms não foi atingida, e quase 
 | `src/store.rs` | Banco SQLite. Portátil |
 | `src/markdown.rs` | Markdown: cores linha a linha para o editor e conversão para RTF. Portátil |
 | `src/markup.rs` | Ações da barra de formatação do Markdown (negrito, títulos, listas...) sobre o texto das linhas. Portátil |
+| `src/outline.rs` | Sumário: achar os títulos (`#`, `##`...) do texto e localizá-los na visão formatada. Portátil |
 | `src/update.rs` | Aviso de versão nova: ler a versão na resposta do GitHub e comparar versões. Portátil |
 | `src/images.rs` | Imagens no texto: reconhecer e montar `![título](caminho)` e reescrever caminhos. Portátil |
 | `src/scintilla.rs` | Trecho de `Scintilla.h` declarado à mão |
@@ -51,6 +52,7 @@ O usuário achou a abertura rápida. A meta de 50 ms não foi atingida, e quase 
 | `src/win/pathbar.rs` | Barra do caminho, no topo: botão da barra lateral, caminho do arquivo da aba ativa e botão para abrir a pasta dele |
 | `src/win/sidebar.rs` | Barra lateral, à esquerda do editor, com as seções "Favoritos" e "Pastas fixadas" |
 | `src/win/explorer.rs` | Pastas fixadas da barra lateral: as pastas, a árvore lida sob demanda e o diálogo de selecionar pasta ou arquivo |
+| `src/win/outline.rs` | Sumário, à direita do editor: lista dos títulos, seção atual e navegação |
 | `src/win/toolbar.rs` | Barra de formatação do Markdown, abaixo das abas, e suas dicas |
 | `src/win/find.rs` | Barra de localizar e substituir |
 | `src/win/goto.rs` | Diálogo de ir para linha |
@@ -85,6 +87,7 @@ O usuário achou a abertura rápida. A meta de 50 ms não foi atingida, e quase 
 | Mudar a busca | `find.rs` para a barra e suas teclas; `Query` em `editor.rs` para a busca em si |
 | Mudar cores | `theme.rs`: `DARK_COLORS` e `colors`; dos grupos de abas, `GROUP_COLORS`; do Markdown, `markdown_palette` (visão formatada) e `highlight::define_styles` (editor) |
 | Mudar a aparência do Markdown formatado | `Writer` em `markdown.rs`, que gera o RTF; `preview.rs` para posição, zoom e links |
+| Mudar o que conta como título no sumário | `outline::headings`, com testes; as regras são as de `markdown::style_line` |
 | Mudar o que é colorido no Markdown | `markdown::style_line`, com testes; os estilos são `Kind` |
 | Mexer nos selos de imagem | O que conta como selo: `images::parse`, com testes. Aparência: `highlight::define_badge`. Apagar e selecionar: seção "Selos de imagem" de `editor.rs`, com testes. Onde a imagem vai parar: `image.rs`. Visualizador e miniatura: `viewer.rs` |
 | Criar um botão de formatação do Markdown | `Action` e `apply` em `markup.rs`, com teste; um ID `MD_*` em `win.rs` (dentro do intervalo `MD_BOLD..=MD_RULE`), em `format_markdown` e no submenu Formatar > Markdown; o botão em `BUTTONS`, em `toolbar.rs` |

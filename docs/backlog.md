@@ -17,6 +17,7 @@ Implementado, mas nunca testado no app real:
 - Instalador: as telas, com o mouse; desinstalar pelas Configurações; a recusa de desinstalar com o app aberto; o aviso do SmartScreen numa máquina que baixou o arquivo; o instalador num Windows 10. Foram vistos, na variante de teste em modo silencioso: o registro gravado (as 28 extensões), atalho, entrada em Aplicativos instalados, a atualização com o app aberto (o app continuou rodando e a cópia antiga foi apagada na instalação seguinte) e a desinstalação removendo pasta, chaves e atalho. Pelo usuário, com o script antigo: abrir um `.txt` com duplo clique e o atalho do Menu Iniciar.
 - Diálogos no tema escuro: o de nome do grupo, o de imprimir (no Windows 11 ele abriu fora do alcance do script, talvez o diálogo novo do sistema) e uma mensagem aberta de dentro de outro diálogo (o aviso de linha inválida no ir para linha). Foram vistos, em capturas com o tema escuro: a mensagem do Sobre (com a faixa dos botões), ir para linha, fonte (lista de fontes redesenhada, cada nome na própria fonte) e configurar página (molduras redesenhadas). Abrir e salvar já saíam escuros.
 - Prévia da fonte: trocar a fonte com o mouse e digitar um tamanho na caixa. Foi visto numa janela de teste, com a seleção trocada por script: o texto passando para Times New Roman 20 com o diálogo aberto e voltando à fonte anterior no Cancelar.
+- Sumário: o clique de verdade com o mouse, a dica e o destaque ao passar o mouse, arrastar a borda, a roda sobre ele, Ctrl+Shift+O pelo teclado, rolar a visão formatada pelo teclado e o tema claro. Foram vistos, numa janela de teste no tema escuro, por comandos e cliques enviados ao app: o botão ligando o sumário, os títulos de um `.md` (sem o do bloco de código e sem os `**`) e de um `.txt`, o clique levando o título ao topo no código e na visão formatada, a seção atual destacada e um título digitado aparecendo na lista.
 - Números de linha e contador da busca: vistos numa janela de teste no tema escuro ("3 de 13" depois de dois Enter); faltam o tema claro, o zoom e desligar pelo menu com o mouse.
 - Aviso de versão nova: clicar no item da barra de menus com o mouse de verdade e a aparência no tema claro. Foram vistos, numa janela de teste: o item aparecendo à direita da barra (tema escuro) a partir do banco, a consulta automática de verdade ao GitHub tirando-o e gravando a data e a versão, Procurar atualizações agora respondendo "Você já está na versão mais recente (1.0.0)" e Avisar sobre novas versões desligando.
 - Aviso de erro (`report_panics`): nunca disparado; não há como provocar um pânico sem mudar o código. O "Sobre" foi visto, por comando enviado ao app.
@@ -72,7 +73,11 @@ Implementado, mas nunca testado no app real:
 - **Barra de formatação do Markdown:**
   - Age só na seleção principal; com vários cursores, os outros são descartados.
   - Não há tamanho de letra, fonte, cor nem alinhamento: o Markdown não tem.
-  - Em janelas estreitas, os botões da direita ficam escondidos atrás do "Visualizar".
+  - Em janelas estreitas, os botões da direita ficam escondidos atrás do "Visualizar" e do botão do sumário.
+- **Sumário:**
+  - Só títulos com `#`; os sublinhados com `===` ou `---` não entram.
+  - Na visão formatada, o título é achado pelo texto: um título com link ou imagem pode não ser achado, e o clique usa a proporção do texto. Um parágrafo comum idêntico a um título que vem antes dele confundiria a posição.
+  - Fora do Markdown, uma linha de código que comece com `# ` (comentário de Python, por exemplo) vira título.
 - **Grupos de abas:**
   - Não há atalhos de teclado para eles (decisão do usuário).
   - A única aba de um grupo não sai dele por arrasto, só pelo menu.

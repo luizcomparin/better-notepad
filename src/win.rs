@@ -6,6 +6,7 @@ mod find;
 mod goto;
 mod highlight;
 mod image;
+mod outline;
 mod pathbar;
 mod picture;
 mod preview;
@@ -48,7 +49,7 @@ const APP_NAME: &str = "Better Notepad";
 const WM_TEXT_CHANGED: u32 = WM_APP + 1; // WM_APP é session::WM_OPEN_PATH; 2 e 3, de image; 4, de update
 const STATUS_TIMER: usize = 1;
 const DISK_TIMER: usize = 3; // 2 é session::AUTOSAVE_TIMER; 4, tabs::ANIMATION_TIMER; 5, preview::RENDER_TIMER;
-// 6, update::UPDATE_TIMER
+// 6, update::UPDATE_TIMER; 7 e 8, outline::READ_TIMER e FOLLOW_TIMER
 
 const NEW: u16 = 100;
 const NEW_WINDOW: u16 = 101;
@@ -106,6 +107,7 @@ const ZOOM_RESET: u16 = 402;
 const PREVIEW: u16 = 403;
 const SIDEBAR: u16 = 404;
 const LINE_NUMBERS: u16 = 405;
+const OUTLINE: u16 = 406;
 const THEME: u16 = 410; // + índice em Theme::ALL
 // Formatação do Markdown, de MD_BOLD a MD_RULE.
 const MD_BOLD: u16 = 500;
@@ -292,6 +294,7 @@ pub fn run() {
             key(FCONTROL, b'0' as u16, ZOOM_RESET),
             key(FCONTROL | FSHIFT, b'V' as u16, PREVIEW),
             key(FCONTROL | FSHIFT, b'B' as u16, SIDEBAR),
+            key(FCONTROL | FSHIFT, b'O' as u16, OUTLINE),
             key(FCONTROL, VK_NUMPAD0, ZOOM_RESET),
         ];
         let table = CreateAcceleratorTableW(accels.as_ptr(), accels.len() as i32);
@@ -315,10 +318,15 @@ pub fn run() {
             let handled = find::key(ui, &msg)
                 || tabs::wheel(ui, &msg)
                 || sidebar::wheel(&msg)
+                || outline::wheel(&msg)
                 || wheel_zoom(ui, &msg)
                 || TranslateAcceleratorW(main, table, &msg) != 0
                 || find::navigate(&msg);
             if !handled {
+                // A visão formatada não avisa da rolagem pelo teclado; o sumário acompanha.
+                if msg.hwnd == preview::window() && matches!(msg.message, WM_KEYDOWN | WM_MOUSEWHEEL) {
+                    outline::preview_scrolled(ui);
+                }
                 if msg.hwnd == ui.edit() {
                     if !editor::before_key(msg.hwnd, &msg) {
                         continue;
@@ -372,6 +380,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             SetWindowPos(hwnd, null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
         }
         WM_COMMAND if lparam == 0 => command(ui, wparam as u16),
+        WM_COMMAND if lparam as HWND == preview::window() && (wparam >> 16) as u16 == preview::EN_VSCROLL => {
+            outline::preview_scrolled(ui);
+        }
         WM_NOTIFY => {
             let notice = &*(lparam as *const NMHDR);
             match notice.code {
@@ -414,10 +425,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             // A última linha pode ter ganhado um dígito.
             editor::set_line_numbers(ui.edit(), NUMBERED.get());
             tabs::touch(ui);
+            outline::text_changed(ui);
         }
         WM_TIMER if wparam == STATUS_TIMER => {
             KillTimer(hwnd, STATUS_TIMER);
             update_status(ui);
+            // O cursor ou a rolagem podem ter mudado de seção.
+            outline::follow(ui);
         }
         WM_TIMER if wparam == session::AUTOSAVE_TIMER => {
             session::persist(ui);
@@ -426,6 +440,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_TIMER if wparam == preview::RENDER_TIMER => preview::render(ui),
         WM_TIMER if wparam == DISK_TIMER => tabs::check_disk(ui, true),
         WM_TIMER if wparam == update::UPDATE_TIMER => update::timer(ui),
+        WM_TIMER if wparam == outline::READ_TIMER || wparam == outline::FOLLOW_TIMER => outline::timer(ui, wparam),
         update::WM_UPDATE_CHECKED => update::checked(ui, lparam),
         // Voltando de outro programa, que pode ter mexido no arquivo.
         WM_ACTIVATEAPP if wparam != 0 => {
@@ -527,6 +542,7 @@ unsafe fn command(ui: Ui, id: u16) {
         OPEN_FOLDER => pathbar::open_folder(ui),
         FAVORITE => sidebar::toggle_active(ui),
         SIDEBAR => sidebar::toggle(ui),
+        OUTLINE => outline::toggle(ui),
         WEBSITE => open_link(ui, SITE),
         UPDATE_NOTICE => open_link(ui, update::PAGE),
         CHECK_UPDATES => update::check(ui, true),
@@ -865,10 +881,11 @@ unsafe fn layout(ui: Ui) {
     let bars = tabs::bottom(ui) + toolbar::height(ui);
     toolbar::place(ui);
     let side = sidebar::place(ui, bars, status.top);
-    find::place(ui, side, bars, status.right - side);
+    let right = status.right - outline::place(ui, side, bars, status.top);
+    find::place(ui, side, bars, right - side);
     let top = bars + find::height(ui);
-    MoveWindow(ui.edit(), side, top, status.right - side, (status.top - top).max(0), 1);
-    let view = RECT { left: side, top, right: status.right, bottom: status.top.max(top) };
+    MoveWindow(ui.edit(), side, top, right - side, (status.top - top).max(0), 1);
+    let view = RECT { left: side, top, right, bottom: status.top.max(top) };
     preview::place(ui, view);
     viewer::place(view);
     editor::set_margin(ui.edit(), scale(ui, 6));
@@ -966,6 +983,7 @@ unsafe fn update_title(ui: Ui) {
     InvalidateRect(ui.main, null(), 0);
     // A aba ativa aparece destacada entre os favoritos.
     sidebar::refresh();
+    outline::tab_changed(ui);
 }
 
 unsafe fn update_status(ui: Ui) {
@@ -1162,6 +1180,7 @@ unsafe fn create_menu() -> (HMENU, HMENU, HMENU) {
     item(zoom, ZOOM_RESET, "Restaurar &padrão\tCtrl+0");
     item(view, PREVIEW, "Visão &formatada (Markdown)\tCtrl+Shift+V");
     item(view, SIDEBAR, "Barra &lateral\tCtrl+Shift+B");
+    item(view, OUTLINE, "&Sumário\tCtrl+Shift+O");
     item(view, LINE_NUMBERS, "&Números de linha");
     let themes = popup(view, "&Tema");
     for (id, theme) in (THEME..).zip(Theme::ALL) {
@@ -1222,6 +1241,7 @@ unsafe fn update_menu(ui: Ui, menu: HMENU) {
     enable(FAVORITE, path.is_some());
     check(FAVORITE, path.as_deref().is_some_and(sidebar::is_favorite));
     check(SIDEBAR, sidebar::is_shown());
+    check(OUTLINE, outline::is_shown());
     check(UPDATE_CHECK, session::update_check_enabled());
     check(WRAP, WRAPPED.get());
     check(LINE_NUMBERS, NUMBERED.get());

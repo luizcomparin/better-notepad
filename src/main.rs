@@ -4,6 +4,7 @@ mod document;
 mod images;
 mod markdown;
 mod markup;
+mod outline;
 mod store;
 mod update;
 #[cfg(windows)]

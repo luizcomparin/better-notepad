@@ -1,11 +1,12 @@
 //! Barra de formatação do Markdown, logo abaixo das abas. Fica sempre à mostra, para a janela não
-//! pular ao trocar de aba; fora do Markdown, os botões ficam desabilitados. Cada botão dispara um
-//! comando de `win.rs`, o mesmo do menu e dos atalhos.
+//! pular ao trocar de aba; fora do Markdown, os botões ficam desabilitados, menos o do sumário, que
+//! vale para qualquer arquivo. Cada botão dispara um comando de `win.rs`, o mesmo do menu e dos
+//! atalhos.
 
-use super::{command, preview, scale, tabs, theme, wide, Ui};
+use super::{command, outline, preview, scale, tabs, theme, wide, Ui};
 use super::{
     MD_BOLD, MD_BULLET, MD_CODE, MD_CODE_BLOCK, MD_H1, MD_H2, MD_H3, MD_IMAGE, MD_ITALIC, MD_LINK, MD_NUMBERED,
-    MD_QUOTE, MD_RULE, MD_STRIKE, MD_TABLE, MD_TASK, MD_UNDERLINE, PREVIEW,
+    MD_QUOTE, MD_RULE, MD_STRIKE, MD_TABLE, MD_TASK, MD_UNDERLINE, OUTLINE, PREVIEW,
 };
 use std::cell::Cell;
 use std::mem::{size_of, zeroed};
@@ -50,8 +51,10 @@ const BUTTONS: [(u16, Icon, &str); 20] = [
     (MD_RULE, Icon::Text("\u{2015}"), "Linha horizontal"),
 ];
 
-/// O botão da direita, que alterna entre código e formatado, vem depois dos de `BUTTONS`.
+/// O botão que alterna entre código e formatado vem depois dos de `BUTTONS`.
 const TOGGLE: usize = BUTTONS.len();
+/// O botão do sumário, na ponta direita, depois do de alternar.
+const OUTLINE_BUTTON: usize = TOGGLE + 1;
 
 thread_local! {
     static HOT: Cell<Option<usize>> = const { Cell::new(None) };
@@ -83,8 +86,10 @@ unsafe fn rects(ui: Ui, top: i32) -> Vec<Option<RECT>> {
         })
         .collect();
     let width = scale(ui, 120);
-    let left = (client.right - width - scale(ui, 6)).max(x + scale(ui, 10));
+    let outline = (client.right - size - scale(ui, 6)).max(x + scale(ui, 10) + width + gap);
+    let left = outline - gap - width;
     rects.push(Some(RECT { left, top: y, right: left + width, bottom: y + size }));
+    rects.push(Some(RECT { left: outline, top: y, right: outline + size, bottom: y + size }));
     rects
 }
 
@@ -99,9 +104,9 @@ unsafe fn redraw(ui: Ui) {
     InvalidateRect(ui.main, &RECT { left: 0, top, right: client.right, bottom: top + height(ui) }, 0);
 }
 
-/// Fora do Markdown, nenhum botão funciona; com a visão formatada, só o de alternar.
+/// Fora do Markdown, só o botão do sumário funciona; com a visão formatada, também o de alternar.
 unsafe fn enabled(index: usize) -> bool {
-    tabs::active_is_markdown() && (index == TOGGLE || !preview::is_shown())
+    index == OUTLINE_BUTTON || tabs::active_is_markdown() && (index == TOGGLE || !preview::is_shown())
 }
 
 pub unsafe fn paint(ui: Ui, dc: HDC) {
@@ -129,13 +134,16 @@ pub unsafe fn paint(ui: Ui, dc: HDC) {
             continue;
         };
         let on = enabled(index);
-        if on && (PRESSED.get() == Some(index) || HOT.get() == Some(index)) {
+        // O do sumário fica marcado enquanto ele aparece.
+        let marked = index == OUTLINE_BUTTON && outline::is_shown();
+        if on && (marked || PRESSED.get() == Some(index) || HOT.get() == Some(index)) {
             theme::fill(memory, &rect, colors.line);
         }
         SetTextColor(memory, if on { colors.text } else { colors.disabled });
         let (font, label) = match BUTTONS.get(index) {
             Some((_, Icon::Glyph(glyph), _)) => (icons, glyph.to_string()),
             Some((_, Icon::Text(text), _)) => (text_font, text.to_string()),
+            None if index == OUTLINE_BUTTON => (icons, "\u{E8BC}".to_owned()),
             None if previewing => (text_font, "\u{2190}  Editar código".to_owned()),
             None => (text_font, "Visualizar  \u{2192}".to_owned()),
         };
@@ -167,6 +175,11 @@ pub unsafe fn mouse(ui: Ui, msg: u32, lparam: LPARAM) -> bool {
     match msg {
         WM_MOUSEMOVE => {
             if HOT.replace(index) != index {
+                // Fora do Markdown, as dicas só são criadas quando o mouse chega ao botão do sumário.
+                if index.is_some() && TIP.get().is_null() {
+                    create_tips(ui);
+                    place(ui);
+                }
                 let mut track = TRACKMOUSEEVENT {
                     cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
                     dwFlags: TME_LEAVE,
@@ -189,7 +202,11 @@ pub unsafe fn mouse(ui: Ui, msg: u32, lparam: LPARAM) -> bool {
             ReleaseCapture();
             redraw(ui);
             if let Some(index) = pressed.filter(|&p| Some(p) == index) {
-                let id = BUTTONS.get(index).map_or(PREVIEW, |button| button.0);
+                let id = match BUTTONS.get(index) {
+                    Some(button) => button.0,
+                    None if index == OUTLINE_BUTTON => OUTLINE,
+                    None => PREVIEW,
+                };
                 if !preview::is_shown() {
                     SetFocus(ui.edit());
                 }
@@ -208,8 +225,8 @@ pub unsafe fn mouse_left(ui: Ui) {
     }
 }
 
-/// Atualiza as dicas que aparecem ao parar o mouse sobre os botões. Só no Markdown: sem ele os
-/// botões estão desabilitados, e a comctl32 nem precisa ser carregada.
+/// Atualiza as dicas que aparecem ao parar o mouse sobre os botões habilitados. Fora do Markdown só
+/// o do sumário funciona, e a comctl32 só é carregada quando o mouse chega nele.
 pub unsafe fn place(ui: Ui) {
     let top = tabs::bottom(ui);
     let visible = tabs::active_is_markdown();
@@ -224,7 +241,7 @@ pub unsafe fn place(ui: Ui) {
         info.cbSize = size_of::<TTTOOLINFOW>() as u32;
         info.hwnd = ui.main;
         info.uId = index;
-        info.rect = rect.filter(|_| visible).unwrap_or(zeroed());
+        info.rect = rect.filter(|_| enabled(index)).unwrap_or(zeroed());
         SendMessageW(TIP.get(), TTM_NEWTOOLRECTW, 0, (&raw const info) as LPARAM);
     }
 }
@@ -238,7 +255,7 @@ unsafe fn create_tips(ui: Ui) {
     );
     TIP.set(tip);
     theme::style_tooltip(tip);
-    let texts = BUTTONS.iter().map(|b| b.2).chain(["Alternar entre código e formatado (Ctrl+Shift+V)"]);
+    let texts = BUTTONS.iter().map(|b| b.2).chain(["Alternar entre código e formatado (Ctrl+Shift+V)", "Sumário (Ctrl+Shift+O)"]);
     for (index, text) in texts.enumerate() {
         let mut text = wide(text);
         let mut info: TTTOOLINFOW = zeroed();

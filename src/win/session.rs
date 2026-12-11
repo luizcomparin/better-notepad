@@ -2,7 +2,7 @@
 
 use super::editor::Font;
 use super::theme::{self, Theme};
-use super::{explorer, sidebar, tabs};
+use super::{explorer, outline, sidebar, tabs};
 use super::{wide, Ui, FONT, NUMBERED, WRAPPED, ZOOM};
 use crate::store::{Arrangement, SavedGroup, SavedTab, Store};
 use std::cell::{Cell, RefCell};
@@ -333,6 +333,7 @@ pub fn load_settings() {
     }
     let flag = |key| get(key).map(|v| v == "1");
     sidebar::load_settings(flag("sidebar"), get("sidebar_width").and_then(|v| v.parse().ok()), flag("favorites_collapsed"));
+    outline::load_settings(flag("outline"), get("outline_width").and_then(|v| v.parse().ok()));
     explorer::load_settings(get("folders"), get("folder"), flag("folder_collapsed"), get("folder_open"), get("folders_shut"));
 }
 
@@ -384,6 +385,9 @@ pub fn save_settings() {
     set("sidebar", if shown { "1" } else { "0" });
     set("sidebar_width", &width.to_string());
     set("favorites_collapsed", if collapsed { "1" } else { "0" });
+    let (shown, width) = outline::settings();
+    set("outline", if shown { "1" } else { "0" });
+    set("outline_width", &width.to_string());
     // As pastas fixadas não: são gravadas quando mudam, como os favoritos. Gravadas aqui, a última
     // janela a fechar apagaria as fixadas nas outras.
     let (collapsed, open, shut) = explorer::settings();

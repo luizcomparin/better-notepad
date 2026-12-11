@@ -13,10 +13,11 @@ main.rs → win::run
             │    └─────── document (arquivos)
             ├─ image (imagens no texto) ── images, picture (GDI+), viewer (visualizador e miniatura)
             ├─ sidebar (barra lateral, favoritos) ── explorer (pastas fixadas)
+            ├─ outline (sumário, à direita) ── outline (títulos), preview
             └─ pathbar (caminho), toolbar (barra do Markdown) ── markup, find, goto, prompt, drop, print, theme
 ```
 
-`document`, `store`, `markdown`, `markup` e `images` não dependem do Windows, para servirem a outras plataformas. Mantenha assim.
+`document`, `store`, `markdown`, `markup`, `images` e `outline` (o da raiz) não dependem do Windows, para servirem a outras plataformas. Mantenha assim.
 
 O estado da interface fica em `thread_local!`, perto de quem o usa. `Ui` é uma cópia barata dos handles da janela, e `ui.edit()` devolve sempre o editor da aba ativa **naquele momento**, mesmo quando ele está escondido atrás da visão formatada. `ui.view()` devolve o que está à mostra: é o que recebe o foco.
 
@@ -84,6 +85,15 @@ O estado da interface fica em `thread_local!`, perto de quem o usa. `Ui` é uma 
 - Pastas fixadas, seção recolhida, subpastas abertas e fixadas fechadas ficam nas configurações (`folders`, `folder_collapsed`, `folder_open`, `folders_shut`, uma pasta por linha), comuns a todas as janelas. A lista das fixadas (`folders`) é gravada assim que muda e relida quando a janela é ativada, como os favoritos: cada janela é um processo, e gravada ao fechar, a última janela a fechar apagaria as fixadas nas outras. As demais são gravadas ao fechar, como as outras da barra lateral. `folder`, da primeira versão (uma pasta só), é lida quando `folders` ainda não existe.
 - As duas seções rolam juntas. **Arrastar um arquivo da árvore** para os favoritos usa os mesmos lugares de um arquivo favorito (`slots` com `None`): solto entre os arquivos, vira favorito naquela posição (ou muda de lugar, se já era); solto num grupo, abre numa aba dentro dele, sem virar favorito. Pastas não se arrastam. Soltar sobre a seção das pastas fixadas cancela qualquer arrasto.
 
+**Sumário** (`outline` na raiz e em `win`)
+- Fica à direita do editor, abaixo das barras do topo e acima da de status, como a barra lateral do outro lado: `outline::place` devolve a largura ocupada (0 se escondido), e `layout` encolhe a barra de busca, o editor e a visão formatada. Janela filha com desenho próprio, criada na primeira vez que aparece. A largura muda arrastando a borda esquerda (140 a 600 px a 96 dpi, nunca mais que metade do que sobra à direita da barra lateral).
+- Mostra ou esconde: o botão da ponta direita da barra de formatação (ao lado do "Visualizar", marcado enquanto o sumário aparece), Exibir > Sumário e Ctrl+Shift+O. Começa escondido; visível e largura ficam nas configurações (`outline`, `outline_width`).
+- **Vale para qualquer arquivo**, não só Markdown (pedido do usuário): título é a linha com até três espaços antes, de um a seis `#` e um espaço, fora de blocos de código (as mesmas regras das cores do Markdown). Títulos vazios ficam de fora. No Markdown, o texto aparece sem a formatação (`**Cuidados**` vira "Cuidados"), como na visão formatada; nos outros, como foi escrito. O recuo de cada linha conta a partir do menor nível do arquivo.
+- **Leitura:** só com o sumário à mostra. Lê o texto do Scintilla sem copiar (`editor::with_bytes`). Ao digitar, relê 300 ms depois da última mudança (`READ_TIMER`); outra aba, ou a mesma aba mudando de tipo, relê na hora (`tab_changed`, chamado por `update_title`). As linhas são contadas como o Scintilla conta, inclusive "\r" sozinho.
+- **Seção atual** (destacada, como no Notion): no editor, a do cursor, se ele está à vista, senão a da primeira linha visível; recalculada junto com a barra de status (`STATUS_TIMER`, depois de `SCN_UPDATEUI`). Na visão formatada, a do texto perto do topo, recalculada 120 ms depois de ela rolar (`FOLLOW_TIMER`: `EN_VSCROLL` pela barra e pela roda, e as teclas e a roda vistas no loop de mensagens). A linha da seção atual é rolada para dentro do sumário.
+- **Clique num título:** no editor, põe o cursor no começo da linha e a leva ao topo. Na visão formatada, rola até o parágrafo do título: `outline::locate` procura, em ordem, o próximo parágrafo do RichEdit com o mesmo texto do título; se não achar (um título com link, por exemplo), usa a proporção da linha no texto. O título clicado continua marcado enquanto a rolagem não muda (`CLICKED`), porque perto do fim do arquivo o texto não chega a subir até ele.
+- Sem títulos, mostra um aviso. Dica ao passar o mouse com o título inteiro (`win::hover_tip`).
+
 **Barra de abas**
 - A roda do mouse só rola a barra, sem trocar de aba (pedido do usuário). A ativa pode sair de vista; trocar de aba ou redimensionar a janela a traz de volta.
 - A rolagem é em pixels e animada: `SCROLL` é a posição do quadro atual e `TARGET`, a de destino. O timer da animação só roda enquanto há movimento.
@@ -109,10 +119,10 @@ O estado da interface fica em `thread_local!`, perto de quem o usa. `Ui` é uma 
 - A visão é refeita quando o texto muda sem digitação (recarga do disco, desfazer pelo menu), ao trocar tema ou zoom, e 150 ms depois de a janela parar de mudar de largura.
 - Alternam a visão: Ctrl+Shift+V, Exibir > Visão formatada e o ícone ao lado do "×" nas abas de Markdown. Salvar com outra extensão volta a aba para o código.
 - **Links:** endereços da web abrem no navegador; caminhos relativos à pasta do arquivo abrem numa aba. Nada é executado.
-- **Barra de formatação** (`toolbar`): fica entre as abas e a barra de busca, sempre à mostra (pedido do usuário), para a janela não pular ao trocar de aba; `layout` soma a altura dela. Fora do Markdown, todos os botões ficam desabilitados, inclusive o "Visualizar". Cada botão é um comando `MD_*`, igual ao do menu Formatar > Markdown e dos atalhos (Ctrl+B, Ctrl+I, Ctrl+U, Ctrl+K).
+- **Barra de formatação** (`toolbar`): fica entre as abas e a barra de busca, sempre à mostra (pedido do usuário), para a janela não pular ao trocar de aba; `layout` soma a altura dela. Fora do Markdown, todos os botões ficam desabilitados, inclusive o "Visualizar", menos o do sumário, na ponta direita, que vale para qualquer arquivo. Cada botão é um comando `MD_*`, igual ao do menu Formatar > Markdown e dos atalhos (Ctrl+B, Ctrl+I, Ctrl+U, Ctrl+K).
 - **Formatar** (`win::format_markdown`): pega as linhas inteiras da seleção principal, `markup::apply` devolve o novo texto e a nova seleção, e o editor troca as linhas num só passo de desfazer. Repetir a ação desfaz a formatação (negrito em texto já negrito tira os `**`).
 - **Sublinhado** não existe no Markdown: vira `<u>`, que a visão formatada mostra sublinhado. Ctrl+U sublinha no Markdown e desfaz o último cursor nos outros arquivos (`CTRL_U`).
-- A barra é desenhada por nós, como a de abas. As dicas são um tooltip do Windows (comctl32, carregada só quando uma aba de Markdown aparece pela primeira vez).
+- A barra é desenhada por nós, como a de abas. As dicas são um tooltip do Windows (comctl32, carregada só quando uma aba de Markdown aparece pela primeira vez ou quando o mouse chega ao botão do sumário).
 
 **Imagens no texto** (`images`, `image`, `editor`, `viewer`)
 - Uma imagem é guardada como no Markdown, `![título](caminho)`, nos `.md` e também nos `.txt` (escolha do usuário). Só caminhos de arquivo viram selo; imagens da web continuam links.
@@ -131,7 +141,7 @@ O estado da interface fica em `thread_local!`, perto de quem o usa. `Ui` é uma 
 - Contador da busca: depois de cada busca que acha algo, `Query::count` percorre o texto e mostra "3 de 12" no campo de resultado da barra. Para em 10.000 ocorrências ("mais de 10000"), para não pesar em arquivos enormes.
 
 **Teclado** (loop em `win::run`)
-- A ordem importa: teclas da barra de busca, roda sobre as abas, roda sobre a barra lateral, zoom com a roda, atalhos do app e, por fim, Tab entre os controles da barra.
+- A ordem importa: teclas da barra de busca, roda sobre as abas, roda sobre a barra lateral, roda sobre o sumário, zoom com a roda, atalhos do app e, por fim, Tab entre os controles da barra.
 
 **Salvar** (`win::save`)
 1. Compara o `Stamp` (data e tamanho) com o do disco; se mudou, pergunta antes de sobrescrever.

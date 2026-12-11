@@ -7,6 +7,7 @@ Substituto leve do Bloco de Notas para Windows 11 (64 bits; deve funcionar no Wi
 - **Markdown** com cores, visão formatada (Ctrl+Shift+V) e barra de formatação.
 - **Imagens no texto**: arraste ou cole uma imagem e ela vira um selo que abre a imagem.
 - **Barra lateral** com arquivos favoritos e pastas fixadas, navegáveis em árvore.
+- **Sumário** à direita (Ctrl+Shift+O): os títulos (`#`, `##`...) do arquivo, em qualquer tipo de texto, para pular entre as seções.
 - Números de linha, localizar e substituir com contador ("3 de 12"), tema claro e escuro (também nos diálogos), impressão e as codificações do Bloco de Notas.
 
 A interface é em português.
