@@ -15,14 +15,18 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::{MonitorFromRect, MONITOR_DEFAULTTONULL};
 use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
-use windows_sys::Win32::System::Threading::{CreateMutexW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+use windows_sys::Win32::System::Threading::{CreateMutexW, OpenMutexW, WaitForInputIdle, SYNCHRONIZATION_SYNCHRONIZE};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub const AUTOSAVE_TIMER: usize = 2;
 /// Enviada pela própria janela: abrir o `Box<PathBuf>` em lparam.
 pub const WM_OPEN_PATH: u32 = WM_APP;
+/// Enviada pela própria janela: há algo em `INCOMING`.
+pub const WM_RECEIVED: u32 = WM_APP + 5;
+/// Tipos de WM_COPYDATA: um caminho (UTF-16) ou uma aba (`SavedTab::to_message`, UTF-8).
 const COPY_PATH: usize = 0x424E;
+const COPY_TAB: usize = 0x4254;
 /// Muda a pasta do banco e isola o app das outras janelas; usado em testes.
 const DATA_DIR: &str = "BETTER_NOTEPAD_DATA";
 
@@ -31,6 +35,7 @@ thread_local! {
     static WINDOW: Cell<i64> = const { Cell::new(0) };
     static LOCK: Cell<HANDLE> = const { Cell::new(null_mut()) };
     static SCHEDULED: Cell<bool> = const { Cell::new(false) };
+    static INCOMING: RefCell<Vec<Incoming>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Nome da classe da janela e prefixo das travas.
@@ -440,7 +445,28 @@ pub unsafe fn save_window_rect(ui: Ui) {
     set("window", &format!("{} {} {} {} {}", rect.left, rect.top, rect.right, rect.bottom, maximized as i32));
 }
 
-// ---------- Abrir arquivo numa janela que já existe ----------
+// ---------- Conversa entre janelas ----------
+
+/// O que outra janela (ou outro processo) entregou a esta, à espera de a janela estar livre.
+enum Incoming {
+    Path(PathBuf),
+    Tab(SavedTab),
+}
+
+/// Resposta a uma aba enviada.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Delivery {
+    Done,
+    /// A outra janela tem um diálogo aberto.
+    Busy,
+    /// O arquivo já está aberto lá, e a aba tem alterações não salvas.
+    AlreadyOpen,
+    /// Não respondeu, ou não existe mais.
+    Failed,
+}
+
+const BUSY: isize = 2;
+const ALREADY_OPEN: isize = 3;
 
 /// Pede à janela usada por último que abra o arquivo. `false` se não houver ou ela não puder.
 pub unsafe fn forward(path: &Path) -> bool {
@@ -448,26 +474,142 @@ pub unsafe fn forward(path: &Path) -> bool {
     if window.is_null() {
         return false;
     }
-    let mut process = 0;
-    GetWindowThreadProcessId(window, &mut process);
-    AllowSetForegroundWindow(process);
     let units: Vec<u16> = path.as_os_str().encode_wide().collect();
-    let data = COPYDATASTRUCT { dwData: COPY_PATH, cbData: (units.len() * 2) as u32, lpData: units.as_ptr() as *mut _ };
-    let mut accepted = 0;
-    let sent = SendMessageTimeoutW(window, WM_COPYDATA, 0, &raw const data as isize, SMTO_ABORTIFHUNG, 2000, &mut accepted);
-    sent != 0 && accepted == 1
+    let bytes = std::slice::from_raw_parts(units.as_ptr() as *const u8, units.len() * 2);
+    deliver(window, COPY_PATH, bytes) == Some(1)
 }
 
-/// Responde logo e abre depois, para não prender o outro processo.
-pub unsafe fn receive(ui: Ui, lparam: LPARAM) -> bool {
-    let data = &*(lparam as *const COPYDATASTRUCT);
-    // Com um diálogo aberto, trocar de aba confundiria a operação em andamento.
-    if data.dwData != COPY_PATH || data.lpData.is_null() || IsWindowEnabled(ui.main) == 0 {
-        return false;
+/// Manda a aba para a janela `window`, que a abre e vem para a frente.
+pub unsafe fn send_tab(window: HWND, tab: &SavedTab) -> Delivery {
+    match deliver(window, COPY_TAB, tab.to_message().as_bytes()) {
+        Some(1) => Delivery::Done,
+        Some(BUSY) => Delivery::Busy,
+        Some(ALREADY_OPEN) => Delivery::AlreadyOpen,
+        _ => Delivery::Failed,
     }
-    let units = std::slice::from_raw_parts(data.lpData as *const u16, data.cbData as usize / 2);
-    let path = PathBuf::from(OsString::from_wide(units));
-    PostMessageW(ui.main, WM_OPEN_PATH, 0, Box::into_raw(Box::new(path)) as isize) != 0
+}
+
+/// Entrega os bytes por WM_COPYDATA e devolve a resposta, se houve.
+unsafe fn deliver(window: HWND, kind: usize, bytes: &[u8]) -> Option<isize> {
+    let mut process = 0;
+    GetWindowThreadProcessId(window, &mut process);
+    // Para a outra janela poder vir para a frente.
+    AllowSetForegroundWindow(process);
+    let data = COPYDATASTRUCT { dwData: kind, cbData: bytes.len() as u32, lpData: bytes.as_ptr() as *mut _ };
+    let mut answer = 0;
+    let sent = SendMessageTimeoutW(window, WM_COPYDATA, 0, &raw const data as isize, SMTO_ABORTIFHUNG, 5000, &mut answer);
+    (sent != 0).then_some(answer as isize)
+}
+
+/// Responde logo e abre depois, para não prender o outro processo. Com um diálogo aberto, trocar de
+/// aba confundiria a operação em andamento: o arquivo espera o diálogo fechar (`WM_ENABLE`), e a aba
+/// é recusada, para não ficar só na memória desta janela enquanto a outra já a esqueceu.
+pub unsafe fn receive(ui: Ui, lparam: LPARAM) -> isize {
+    let data = &*(lparam as *const COPYDATASTRUCT);
+    if data.lpData.is_null() {
+        return 0;
+    }
+    let bytes = std::slice::from_raw_parts(data.lpData as *const u8, data.cbData as usize);
+    let free = IsWindowEnabled(ui.main) != 0;
+    let incoming = match data.dwData {
+        COPY_PATH => {
+            let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|&pair| u16::from_le_bytes(pair)).collect();
+            Incoming::Path(PathBuf::from(OsString::from_wide(&units)))
+        }
+        COPY_TAB if !free => return BUSY,
+        COPY_TAB => match std::str::from_utf8(bytes).ok().and_then(SavedTab::from_message) {
+            Some(tab) if tab.content.is_some() && tab.path.as_deref().is_some_and(|p| tabs::is_open(Path::new(p))) => {
+                return ALREADY_OPEN;
+            }
+            Some(tab) => Incoming::Tab(tab),
+            None => return 0,
+        },
+        _ => return 0,
+    };
+    INCOMING.with_borrow_mut(|queue| queue.push(incoming));
+    if free {
+        PostMessageW(ui.main, WM_RECEIVED, 0, 0);
+    }
+    1
+}
+
+/// Abre o que chegou de outras janelas, se nenhum diálogo estiver aberto.
+pub unsafe fn open_received(ui: Ui) {
+    if IsWindowEnabled(ui.main) == 0 {
+        return;
+    }
+    let received = INCOMING.with_borrow_mut(std::mem::take);
+    if received.is_empty() {
+        return;
+    }
+    if IsIconic(ui.main) != 0 {
+        ShowWindow(ui.main, SW_RESTORE);
+    }
+    SetForegroundWindow(ui.main);
+    for incoming in received {
+        match incoming {
+            Incoming::Path(path) => tabs::open_path(ui, &path),
+            Incoming::Tab(tab) => tabs::adopt(ui, tab),
+        }
+    }
+}
+
+/// Janela principal do app, inclusive de outro processo.
+pub unsafe fn is_app_window(window: HWND) -> bool {
+    let mut name = [0u16; 64];
+    let len = GetClassNameW(window, name.as_mut_ptr(), name.len() as i32);
+    len > 0 && String::from_utf16_lossy(&name[..len as usize]) == instance_name()
+}
+
+/// As outras janelas do app à mostra, com o título de cada uma, da mais recente para a mais antiga.
+pub unsafe fn other_windows(ui: Ui) -> Vec<(HWND, String)> {
+    unsafe extern "system" fn each(window: HWND, list: LPARAM) -> windows_sys::core::BOOL {
+        let list = &mut *(list as *mut Vec<HWND>);
+        if is_app_window(window) && IsWindowVisible(window) != 0 {
+            list.push(window);
+        }
+        1
+    }
+    let mut windows: Vec<HWND> = Vec::new();
+    EnumWindows(Some(each), &raw mut windows as LPARAM);
+    windows
+        .into_iter()
+        .filter(|&w| w != ui.main)
+        .map(|window| {
+            let mut title = [0u16; 260];
+            let len = GetWindowTextW(window, title.as_mut_ptr(), title.len() as i32).max(0) as usize;
+            let title = String::from_utf16_lossy(&title[..len]);
+            let title = title.strip_suffix(" - Better Notepad").map(str::to_owned).unwrap_or(title);
+            (window, title)
+        })
+        .collect()
+}
+
+/// Abre outra janela e espera ela ficar pronta para receber uma aba.
+pub unsafe fn new_window() -> std::io::Result<HWND> {
+    use std::os::windows::io::AsRawHandle;
+    unsafe extern "system" fn each(window: HWND, found: LPARAM) -> windows_sys::core::BOOL {
+        let found = &mut *(found as *mut (u32, HWND));
+        let mut process = 0;
+        GetWindowThreadProcessId(window, &mut process);
+        if process == found.0 && is_app_window(window) {
+            found.1 = window;
+            return 0;
+        }
+        1
+    }
+    let child = std::process::Command::new(std::env::current_exe()?).spawn()?;
+    WaitForInputIdle(child.as_raw_handle() as HANDLE, 10_000);
+    // A janela pode aparecer um pouco depois do primeiro momento ocioso do processo.
+    for _ in 0..50 {
+        let mut found: (u32, HWND) = (child.id(), null_mut());
+        EnumWindows(Some(each), &raw mut found as LPARAM);
+        if !found.1.is_null() && IsWindowEnabled(found.1) != 0 && IsWindowVisible(found.1) != 0 {
+            return Ok(found.1);
+        }
+        windows_sys::Win32::System::Threading::Sleep(100);
+    }
+    Err(std::io::Error::other("a janela nova não respondeu"))
 }
 
 pub fn absolute(arg: &OsStr) -> PathBuf {

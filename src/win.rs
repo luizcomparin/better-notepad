@@ -46,7 +46,7 @@ use theme::Theme;
 
 const APP_NAME: &str = "Better Notepad";
 /// Enviada pela própria janela depois que o texto muda.
-const WM_TEXT_CHANGED: u32 = WM_APP + 1; // WM_APP é session::WM_OPEN_PATH; 2 e 3, de image; 4, de update
+const WM_TEXT_CHANGED: u32 = WM_APP + 1; // WM_APP e 5 são de session; 2 e 3, de image; 4, de update
 const STATUS_TIMER: usize = 1;
 const DISK_TIMER: usize = 3; // 2 é session::AUTOSAVE_TIMER; 4, tabs::ANIMATION_TIMER; 5, preview::RENDER_TIMER;
 // 6, update::UPDATE_TIMER; 7 e 8, outline::READ_TIMER e FOLLOW_TIMER
@@ -461,7 +461,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
         }
         WM_DROPFILES => drop::dropped_on_window(hwnd, wparam),
-        WM_COPYDATA => return session::receive(ui, lparam) as LRESULT,
+        WM_COPYDATA => return session::receive(ui, lparam),
+        session::WM_RECEIVED => session::open_received(ui),
+        // Um diálogo fechou: abre o que chegou enquanto ele estava aberto.
+        WM_ENABLE if wparam != 0 => {
+            PostMessageW(hwnd, session::WM_RECEIVED, 0, 0);
+        }
         session::WM_OPEN_PATH => {
             let path = Box::from_raw(lparam as *mut PathBuf);
             if IsIconic(hwnd) != 0 {

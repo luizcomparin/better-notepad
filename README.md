@@ -2,7 +2,7 @@
 
 Substituto leve do Bloco de Notas para Windows 11 (64 bits; deve funcionar no Windows 10, mas não foi testado nele). Abre rápido, usa pouca memória e acrescenta o que faltava:
 
-- **Abas**, que podem ser agrupadas, e **rascunhos que voltam** ao reabrir: o texto é guardado sozinho, mesmo sem salvar.
+- **Abas**, que podem ser agrupadas e passadas de uma janela para outra, e **rascunhos que voltam** ao reabrir: o texto é guardado sozinho, mesmo sem salvar.
 - **Atalhos de edição do VS Code**: vários cursores, mover e duplicar linhas, Ctrl+D.
 - **Markdown** com cores, visão formatada (Ctrl+Shift+V) e barra de formatação.
 - **Imagens no texto**: arraste ou cole uma imagem e ela vira um selo que abre a imagem.

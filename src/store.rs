@@ -63,6 +63,58 @@ pub struct Arrangement {
     pub active: i64,
 }
 
+impl SavedTab {
+    /// A aba como texto, para mandá-la a outra janela (`from_message`). Vão o arquivo, o formato,
+    /// o rascunho e a posição do cursor; o número e o grupo são da janela que recebe.
+    pub fn to_message(&self) -> String {
+        let index = |found: Option<usize>| found.map_or(0, |i| i as i64);
+        let stamp = self.stamp.map_or_else(String::new, |s| format!("{} {}", s.modified_at, s.size));
+        format!(
+            "{}\n{}\n{}\n{}\n{stamp}\n{}\n{}\n{}\n{}\n{}",
+            self.path.as_deref().unwrap_or_default(),
+            index(Encoding::ALL.iter().position(|&e| e == self.format.encoding)),
+            index(Eol::ALL.iter().position(|&e| e == self.format.eol)),
+            self.format.mixed_eol as u8,
+            self.caret,
+            self.preview as u8,
+            self.markdown as u8,
+            self.content.is_some() as u8,
+            self.content.as_deref().unwrap_or_default(),
+        )
+    }
+
+    pub fn from_message(text: &str) -> Option<SavedTab> {
+        let mut fields = text.splitn(10, '\n');
+        let mut next = || fields.next();
+        let path = next()?;
+        let encoding = *Encoding::ALL.get(next()?.parse::<usize>().ok()?)?;
+        let eol = *Eol::ALL.get(next()?.parse::<usize>().ok()?)?;
+        let mixed_eol = next()? == "1";
+        let stamp = next()?;
+        let stamp = match stamp.split_once(' ') {
+            Some((modified_at, size)) => Some(Stamp { modified_at: modified_at.parse().ok()?, size: size.parse().ok()? }),
+            None => None,
+        };
+        let caret = next()?.parse().ok()?;
+        let preview = next()? == "1";
+        let markdown = next()? == "1";
+        let drafted = next()? == "1";
+        let content = next()?;
+        Some(SavedTab {
+            id: 0,
+            path: (!path.is_empty()).then(|| path.to_owned()),
+            format: Format { encoding, eol, mixed_eol },
+            stamp,
+            content: drafted.then(|| content.to_owned()),
+            caret,
+            active: false,
+            preview,
+            markdown,
+            group: None,
+        })
+    }
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Store> {
         Store::prepare(Connection::open(path)?)
@@ -291,6 +343,16 @@ mod tests {
 
     fn places(tabs: &[(i64, i32)]) -> Vec<Place> {
         tabs.iter().map(|&(id, caret)| Place { id, caret, preview: id == 2, group: None }).collect()
+    }
+
+    #[test]
+    fn a_tab_survives_the_trip_to_another_window() {
+        let draft = SavedTab { path: None, stamp: None, caret: 5, ..tab(4, Some("rascunho")) };
+        for tab in [tab(1, Some("olá\n\nlinhas\r\n😀\n")), tab(2, None), tab(3, Some("")), draft] {
+            let received = SavedTab::from_message(&tab.to_message()).unwrap();
+            assert_eq!(received, SavedTab { id: 0, ..tab });
+        }
+        assert_eq!(SavedTab::from_message("lixo"), None);
     }
 
     #[test]

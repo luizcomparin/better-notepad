@@ -7,7 +7,7 @@ use super::highlight;
 use super::pathbar;
 use super::preview;
 use super::prompt;
-use super::session;
+use super::session::{self, Delivery};
 use super::sidebar;
 use super::theme;
 use super::viewer;
@@ -815,6 +815,98 @@ pub fn mark_persisted() {
     TABS.with_borrow_mut(|tabs| tabs.iter_mut().for_each(|tab| tab.dirty = false));
 }
 
+// ---------- Outras janelas ----------
+
+pub fn is_open(path: &Path) -> bool {
+    find_path(path).is_some()
+}
+
+/// A aba como vai para outra janela: com o texto, se tem alterações não salvas.
+unsafe fn transfer(index: usize) -> SavedTab {
+    let (edit, saved, pending) = TABS.with_borrow(|tabs| (tabs[index].edit, saved_tab(&tabs[index]), tabs[index].pending.clone()));
+    let mut tab = pending.unwrap_or(saved);
+    if !edit.is_null() {
+        tab.caret = editor::selection(edit).start as i32;
+        tab.content = editor::is_modified(edit).then(|| editor::get_text(edit));
+    }
+    tab
+}
+
+/// Manda a aba para outra janela do app (`None`: uma janela nova) e a tira desta, sem perguntar
+/// nada: o texto não salvo vai junto. Era a única aba: esta janela fecha.
+unsafe fn send_away(ui: Ui, id: i64, window: Option<HWND>) {
+    let Some(index) = index_of(id) else {
+        return;
+    };
+    let tab = transfer(index);
+    let window = match window {
+        Some(window) => window,
+        None => match session::new_window() {
+            Ok(window) => window,
+            Err(e) => {
+                message(ui.main, &format!("Não foi possível abrir outra janela.\n\n{e}"), MB_ICONERROR);
+                return;
+            }
+        },
+    };
+    let problem = match session::send_tab(window, &tab) {
+        Delivery::Done => None,
+        Delivery::Busy => Some("A outra janela está com um diálogo aberto. Feche-o e tente de novo.".to_owned()),
+        Delivery::AlreadyOpen => {
+            let name = TABS.with_borrow(|tabs| tabs.get(index).map(Tab::name).unwrap_or_default());
+            Some(format!("{name} já está aberto na outra janela. Salve ou descarte as alterações desta aba antes de mandá-la para lá."))
+        }
+        Delivery::Failed => Some("A outra janela não respondeu.".to_owned()),
+    };
+    if let Some(problem) = problem {
+        message(ui.main, &format!("Não foi possível mandar a aba.\n\n{problem}"), MB_ICONWARNING);
+        return;
+    }
+    let Some(index) = index_of(id) else {
+        return;
+    };
+    let last = TABS.with_borrow(Vec::len) == 1;
+    // Sem grupo, `remove` não guarda um grupo favorito como fechado: a aba não foi fechada.
+    TABS.with_borrow_mut(|tabs| tabs[index].group = None);
+    remove(ui, index);
+    if last {
+        send(ui.main, WM_CLOSE, 0, 0);
+    }
+}
+
+/// Recebe uma aba mandada por outra janela. Ela entra no fim, ativa, e vai logo para o banco,
+/// porque a outra janela já a esqueceu. Uma aba vazia e sem arquivo à mostra dá lugar a ela.
+pub unsafe fn adopt(ui: Ui, mut saved: SavedTab) {
+    if let Some(index) = saved.path.as_deref().and_then(|p| find_path(Path::new(p))).filter(|_| saved.content.is_none()) {
+        activate(ui, index);
+        return;
+    }
+    let pristine = active_is_pristine().then(active_id);
+    saved.id = new_id();
+    saved.group = None;
+    let id = saved.id;
+    let mut tab = Tab::from_saved(saved);
+    tab.dirty = true;
+    rearrange(|tabs| tabs.push(tab));
+    activate(ui, index_of(id).unwrap_or(0));
+    match pristine.and_then(index_of) {
+        Some(index) => remove(ui, index),
+        None => {
+            layout(ui);
+            session::persist(ui);
+        }
+    }
+    SetFocus(ui.view());
+}
+
+/// Outra janela do app sob o mouse, onde uma aba arrastada pode ser solta.
+unsafe fn window_under_mouse(ui: Ui) -> Option<HWND> {
+    let mut point: POINT = zeroed();
+    GetCursorPos(&mut point);
+    let window = GetAncestor(WindowFromPoint(point), GA_ROOT);
+    (!window.is_null() && window != ui.main && session::is_app_window(window)).then_some(window)
+}
+
 // ---------- Grupos ----------
 
 fn set_collapsed_flag(group: Option<i64>, collapsed: bool) {
@@ -1177,6 +1269,9 @@ const FAVORITE_GROUP: usize = 1009;
 const GROUP_COLOR: usize = 1100;
 /// + índice na lista de grupos do menu.
 const MOVE_TO_GROUP: usize = 1200;
+const TO_NEW_WINDOW: usize = 1010;
+/// + índice na lista de janelas do menu.
+const MOVE_TO_WINDOW: usize = 1300;
 
 /// Mostra o menu sob o mouse e devolve o item escolhido (0 se nenhum).
 unsafe fn popup(ui: Ui, menu: HMENU, x: i32, y: i32) -> usize {
@@ -1210,6 +1305,19 @@ unsafe fn tab_menu(ui: Ui, index: usize, x: i32, y: i32) {
         AppendMenuW(menu, MF_STRING, LEAVE_GROUP, w!("Tirar do grupo"));
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
+    let windows = session::other_windows(ui);
+    if windows.is_empty() {
+        AppendMenuW(menu, MF_STRING, TO_NEW_WINDOW, w!("Mover para nova janela"));
+    } else {
+        let submenu = CreatePopupMenu();
+        for (i, (_, title)) in windows.iter().enumerate() {
+            AppendMenuW(submenu, MF_STRING, MOVE_TO_WINDOW + i, menu_label(title).as_ptr());
+        }
+        AppendMenuW(submenu, MF_SEPARATOR, 0, null());
+        AppendMenuW(submenu, MF_STRING, TO_NEW_WINDOW, w!("Nova janela"));
+        AppendMenuW(menu, MF_POPUP, submenu as usize, w!("Mover para outra janela"));
+    }
+    AppendMenuW(menu, MF_SEPARATOR, 0, null());
     AppendMenuW(menu, MF_STRING, CLOSE_TAB, w!("Fechar aba"));
     match popup(ui, menu, x, y) {
         FAVORITE => {
@@ -1224,10 +1332,12 @@ unsafe fn tab_menu(ui: Ui, index: usize, x: i32, y: i32) {
                 close(ui, index);
             }
         }
-        chosen if chosen >= MOVE_TO_GROUP => {
-            if let Some(&(group, _)) = others.get(chosen - MOVE_TO_GROUP) {
-                move_tab(ui, id, Some(group));
-            }
+        TO_NEW_WINDOW => send_away(ui, id, None),
+        chosen if (MOVE_TO_WINDOW..MOVE_TO_WINDOW + windows.len()).contains(&chosen) => {
+            send_away(ui, id, Some(windows[chosen - MOVE_TO_WINDOW].0));
+        }
+        chosen if (MOVE_TO_GROUP..MOVE_TO_GROUP + others.len()).contains(&chosen) => {
+            move_tab(ui, id, Some(others[chosen - MOVE_TO_GROUP].0));
         }
         _ => {}
     }
@@ -2101,6 +2211,12 @@ pub unsafe fn mouse(ui: Ui, msg: u32, wparam: WPARAM, lparam: LPARAM) {
                 (Drag::NewTab, _) if on_plus => open_blank(ui),
                 // Aba solta sobre um grupo recolhido: entra nele.
                 (Drag::Tab(_), _) if hover.is_some() => move_tab(ui, with(|tab| tab.id), hover),
+                // Aba solta sobre outra janela do app: vai para lá.
+                (Drag::Tab(_), _) if MOVED.get() => {
+                    if let Some(window) = window_under_mouse(ui) {
+                        send_away(ui, with(|tab| tab.id), Some(window));
+                    }
+                }
                 (Drag::Group { id, toggles: true, .. }, _) if !MOVED.get() && group == Some(id) => {
                     set_collapsed(ui, id, !is_collapsed(Some(id)));
                 }

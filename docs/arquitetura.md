@@ -24,7 +24,7 @@ O estado da interface fica em `thread_local!`, perto de quem o usa. `Ui` é uma 
 ## Fluxos
 
 **Abertura** (`win::run`)
-1. Com um arquivo na linha de comando, `session::forward` tenta entregá-lo a uma janela existente (`WM_COPYDATA`). Se ela aceitar, o processo termina.
+1. Com um arquivo na linha de comando, `session::forward` tenta entregá-lo a uma janela existente (`WM_COPYDATA`). Se ela aceitar, o processo termina. Uma janela com diálogo aberto também aceita: o arquivo espera o diálogo fechar (ver "Mandar abas para outra janela").
 2. `session::start` abre o banco, registra a janela e herda as abas de janelas mortas.
 3. A janela é criada na posição salva. Se já houver outra aberta, vai para a posição padrão.
 4. As abas salvas entram na lista sem editor. Só a ativa é carregada; as demais, quando forem abertas (`Tab::pending`).
@@ -105,7 +105,7 @@ O estado da interface fica em `thread_local!`, perto de quem o usa. `Ui` é uma 
 - Um grupo tem nome, cor, um estado (expandido ou recolhido) e pode ser favorito (ver Barra lateral e favoritos). Cada `Tab` guarda o grupo a que pertence. A ordem dos grupos é a das abas deles; não há uma segunda ordem guardada.
 - **As abas de um grupo ficam sempre juntas na lista.** Toda mudança na ordem ou nos grupos passa por `rearrange`, que junta as abas de cada grupo logo depois da primeira, mantém a aba ativa pelo `id` e apaga os grupos que ficaram sem abas.
 - **Na barra:** com algum grupo, surge em cima das abas uma linha para os nomes. O grupo expandido tem um contorno da cor dele, que engloba o nome e as abas. O recolhido vira uma pílula com o nome e a quantidade de abas.
-- **Clique** no nome ou na pílula expande ou recolhe. **Botão direito** na aba: novo grupo com ela (pede o nome), mover para outro grupo, tirar do grupo. No nome ou na pílula: expandir ou recolher, renomear, cor, nova aba no grupo, desagrupar, fechar o grupo (pergunta sobre as abas não salvas e para no "Cancelar").
+- **Clique** no nome ou na pílula expande ou recolhe. **Botão direito** na aba: novo grupo com ela (pede o nome), mover para outro grupo, tirar do grupo, mover para outra janela (ver "Sessão e várias janelas"). No nome ou na pílula: expandir ou recolher, renomear, cor, nova aba no grupo, desagrupar, fechar o grupo (pergunta sobre as abas não salvas e para no "Cancelar").
 - **A aba ativa nunca fica escondida:** recolher o grupo dela, ou pôr a aba num grupo recolhido, ativa a aba visível mais próxima. Ativar uma aba de um grupo recolhido (Ctrl+Shift+T, abrir um arquivo que já estava aberto) expande o grupo. Ctrl+Tab pula as abas escondidas.
 - **Arrastar uma aba** (`tab_step`): troca com a vizinha quando a borda da frente passa do meio dela. Pelo centro da aba: sai do grupo ao cruzar o contorno, entra num grupo ao chegar no contorno dele e passa por uma pílula depois do meio dela. Antes do meio, a pílula ganha um anel, e soltar a aba ali a põe no grupo.
 - **Arrastar um grupo** (`group_step`) pelo nome ou pela pílula leva o grupo inteiro para o outro lado da vizinha (aba, grupo ou pílula). A única aba de um grupo também leva o grupo, para que um arrasto não desfaça o grupo e perca nome e cor; para tirá-la, use o menu.
@@ -167,6 +167,14 @@ O estado da interface fica em `thread_local!`, perto de quem o usa. `Ui` é uma 
 - O ID de uma aba é `janela << 20` mais um contador, para não colidir entre processos.
 - `tabs.content` só tem valor quando há alterações não salvas. Se for `NULL`, o texto vem do arquivo.
 - `Store::save` apaga as abas da janela que não estão no `Arrangement` recebido e regrava todos os grupos dela (tabela `groups`; o grupo de cada aba fica em `tabs.group_id`). Grupos são herdados junto com as abas de janelas mortas. Uma aba fechada e reaberta com Ctrl+Shift+T volta ao grupo, se ele ainda existir.
+
+**Mandar abas para outra janela** (`tabs::send_away`, `tabs::adopt`)
+- Botão direito na aba > Mover para outra janela > uma das janelas abertas (pelo título) ou Nova janela; sem outra janela aberta, o item é "Mover para nova janela". Arrastar a aba e soltá-la sobre outra janela do app (`window_under_mouse`) também a manda para lá.
+- A aba vai inteira por `WM_COPYDATA` (`SavedTab::to_message`, em `store.rs`, com teste): arquivo, formato, posição do cursor, visão formatada e, se houver alterações não salvas, o texto. Não vão o grupo nem o histórico de desfazer. A janela que recebe dá um número novo à aba, põe no fim da barra, ativa, vem para a frente e grava no banco na hora, porque a outra já a esqueceu. Uma aba vazia e sem arquivo à mostra dá lugar a ela.
+- Só depois da resposta da outra janela a aba sai desta, sem perguntar nada (o texto foi junto) e sem ir para as reabríveis do Ctrl+Shift+T. Era a única aba: a janela fecha.
+- Recusas, com aviso: a outra janela está com um diálogo aberto, não respondeu, ou já tem o mesmo arquivo aberto e a aba enviada tem alterações não salvas (seriam duas abas do mesmo arquivo). Sem alterações, a outra janela só ativa a aba que já tinha.
+- **Nova janela** (`session::new_window`): inicia o `.exe` sem argumentos, espera o processo ficar ocioso (`WaitForInputIdle`) e procura a janela dele, até 5 s.
+- **Fila de entrada** (`session::receive`, `open_received`): o que chega fica em `INCOMING` e é aberto por `WM_RECEIVED`, depois de responder ao outro processo. Com um diálogo aberto (janela desabilitada), um caminho espera, e `WM_ENABLE` o abre quando o diálogo fecha; uma aba é recusada, para não ficar só na memória desta janela.
 
 ## Regras que não podem ser quebradas
 
