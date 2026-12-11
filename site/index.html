@@ -68,6 +68,8 @@
     .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
     .card strong { display: block; margin-bottom: 2px; }
     .card span { color: var(--muted); font-size: 0.95rem; }
+    /* O último cartão, sozinho na linha, ocupa a largura toda. */
+    .card.wide { grid-column: 1 / -1; }
     .gallery { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 18px; }
     .gallery figure { margin: 0; }
     .gallery a { display: block; }
@@ -119,6 +121,7 @@
         <div class="card"><strong>Markdown</strong><span>Cores no texto, visão formatada com <kbd>Ctrl+Shift+V</kbd> e uma barra com negrito, listas, tabelas e links.</span></div>
         <div class="card"><strong>Imagens no texto</strong><span>Arraste ou cole uma imagem: ela vira um selo que abre a imagem com um clique.</span></div>
         <div class="card"><strong>Barra lateral</strong><span>Arquivos favoritos e pastas fixadas, navegáveis em árvore. Tema claro e escuro.</span></div>
+        <div class="card wide"><strong>Sumário</strong><span>Os títulos do arquivo, as linhas que começam com # ou ##, numa lista à direita, com a linha de cada um: um clique leva à seção. Vale para qualquer arquivo de texto e abre com <kbd>Ctrl+Shift+O</kbd>.</span></div>
       </div>
     </section>
 
