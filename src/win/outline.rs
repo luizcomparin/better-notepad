@@ -348,7 +348,7 @@ unsafe fn update_tip(ui: Ui) {
         Some(Spot::Row(index)) => HEADINGS.with_borrow(|headings| {
             let top = header_height(ui) + index as i32 * row_height(ui) - SCROLL.get();
             let rect = RECT { left: scale(ui, 5), top, right: client.right, bottom: top + row_height(ui) };
-            headings.get(index).map(|h| (rect, h.title.clone()))
+            headings.get(index).map(|h| (rect, format!("{} · linha {}", h.title, h.line + 1)))
         }),
         _ => None,
     };
@@ -481,7 +481,14 @@ unsafe fn paint(ui: Ui, hwnd: HWND, dc: HDC) {
                 theme::fill(memory, &rect, colors.line);
             }
             let left = padding + scale(ui, 4) + indent(ui, headings, heading);
-            let room = RECT { left, right: client.right - padding, ..rect };
+            // O número da linha, apagado, à direita; o título fica com o resto.
+            let number = (heading.line + 1).to_string();
+            let mut size: SIZE = zeroed();
+            let units: Vec<u16> = number.encode_utf16().collect();
+            GetTextExtentPoint32W(memory, units.as_ptr(), units.len() as i32, &mut size);
+            let numbers = RECT { left: client.right - padding - size.cx, right: client.right - padding, ..rect };
+            text(&number, numbers, colors.disabled, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+            let room = RECT { left, right: numbers.left - scale(ui, 8), ..rect };
             text(&heading.title, room, if on { colors.text } else { colors.bar_text }, DT_LEFT | line);
         }
     });
