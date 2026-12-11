@@ -575,14 +575,16 @@ pub unsafe fn other_windows(ui: Ui) -> Vec<(HWND, String)> {
     windows
         .into_iter()
         .filter(|&w| w != ui.main)
-        .map(|window| {
-            let mut title = [0u16; 260];
-            let len = GetWindowTextW(window, title.as_mut_ptr(), title.len() as i32).max(0) as usize;
-            let title = String::from_utf16_lossy(&title[..len]);
-            let title = title.strip_suffix(" - Better Notepad").map(str::to_owned).unwrap_or(title);
-            (window, title)
-        })
+        .map(|window| (window, window_title(window)))
         .collect()
+}
+
+/// Título de outra janela do app, sem o nome do app: o nome da aba ativa dela.
+pub unsafe fn window_title(window: HWND) -> String {
+    let mut title = [0u16; 260];
+    let len = GetWindowTextW(window, title.as_mut_ptr(), title.len() as i32).max(0) as usize;
+    let title = String::from_utf16_lossy(&title[..len]);
+    title.strip_suffix(" - Better Notepad").map(str::to_owned).unwrap_or(title)
 }
 
 /// Abre outra janela e espera ela ficar pronta para receber uma aba.

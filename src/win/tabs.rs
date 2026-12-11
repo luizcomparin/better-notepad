@@ -18,7 +18,7 @@ use crate::scintilla::{SCI_DOCLINEFROMVISIBLE, SCI_GETFIRSTVISIBLELINE, SCI_GETL
 use crate::store::{Arrangement, Place, SavedGroup, SavedTab};
 use std::cell::{Cell, RefCell};
 use std::io;
-use std::mem::zeroed;
+use std::mem::{size_of, zeroed};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::time::Instant;
@@ -26,6 +26,10 @@ use windows_sys::core::w;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+use windows_sys::Win32::UI::Controls::{
+    TOOLTIPS_CLASSW, TTF_ABSOLUTE, TTF_TRACK, TTM_ADDTOOLW, TTM_TRACKACTIVATE, TTM_TRACKPOSITION, TTM_UPDATETIPTEXTW, TTS_ALWAYSTIP,
+    TTS_NOPREFIX, TTTOOLINFOW,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, ReleaseCapture, SetCapture, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -115,6 +119,9 @@ thread_local! {
     static TIP: Cell<HWND> = const { Cell::new(null_mut()) };
     /// O que a dica mostra agora: texto e retângulo (`None`: nada).
     static TIP_ON: RefCell<Option<(String, [i32; 4])>> = const { RefCell::new(None) };
+    /// Dica que acompanha o mouse quando a aba arrastada está sobre outra janela, e essa janela.
+    static DROP_TIP: Cell<HWND> = const { Cell::new(null_mut()) };
+    static DROP_TARGET: Cell<HWND> = const { Cell::new(null_mut()) };
 }
 
 impl Tab {
@@ -905,6 +912,51 @@ unsafe fn window_under_mouse(ui: Ui) -> Option<HWND> {
     GetCursorPos(&mut point);
     let window = GetAncestor(WindowFromPoint(point), GA_ROOT);
     (!window.is_null() && window != ui.main && session::is_app_window(window)).then_some(window)
+}
+
+/// Durante o arrasto de uma aba: sobre outra janela do app, uma dica junto ao mouse diz para onde
+/// a aba vai se for solta ali. `false` a esconde.
+unsafe fn drop_hint(ui: Ui, on: bool) {
+    let target = if on { window_under_mouse(ui) } else { None };
+    let mut tip = DROP_TIP.get();
+    if tip.is_null() {
+        if target.is_none() {
+            return;
+        }
+        let style = WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX;
+        tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, null(), style, 0, 0, 0, 0, ui.main, null_mut(), null_mut(), null());
+        theme::style_tooltip(tip);
+        DROP_TIP.set(tip);
+        let mut info = tool_info(ui);
+        info.uFlags = TTF_TRACK | TTF_ABSOLUTE;
+        info.lpszText = w!("").cast_mut();
+        send(tip, TTM_ADDTOOLW, 0, (&raw const info) as LPARAM);
+    }
+    let info = tool_info(ui);
+    let Some(target) = target else {
+        DROP_TARGET.set(null_mut());
+        send(tip, TTM_TRACKACTIVATE, 0, (&raw const info) as LPARAM);
+        return;
+    };
+    if DROP_TARGET.replace(target) != target {
+        let mut text = wide(&format!("Mover para: {}", session::window_title(target)));
+        let info = TTTOOLINFOW { lpszText: text.as_mut_ptr(), ..info };
+        send(tip, TTM_UPDATETIPTEXTW, 0, (&raw const info) as LPARAM);
+    }
+    let mut point: POINT = zeroed();
+    GetCursorPos(&mut point);
+    let (x, y) = (point.x + scale(ui, 16), point.y + scale(ui, 20));
+    send(tip, TTM_TRACKPOSITION, 0, ((x & 0xFFFF) | ((y & 0xFFFF) << 16)) as LPARAM);
+    send(tip, TTM_TRACKACTIVATE, 1, (&raw const info) as LPARAM);
+}
+
+/// A única ferramenta da dica de soltar.
+unsafe fn tool_info(ui: Ui) -> TTTOOLINFOW {
+    let mut info: TTTOOLINFOW = zeroed();
+    info.cbSize = size_of::<TTTOOLINFOW>() as u32;
+    info.hwnd = ui.main;
+    info.uId = 1;
+    info
 }
 
 // ---------- Grupos ----------
@@ -2056,9 +2108,10 @@ unsafe fn drag_tab(ui: Ui) {
 }
 
 /// O mouse foi solto ou outra janela tomou o controle dele.
-pub fn cancel_drag() {
+pub unsafe fn cancel_drag(ui: Ui) {
     DRAG.set(Drag::Nothing);
     HOVER.set(None);
+    drop_hint(ui, false);
 }
 
 /// Põe a dica sobre a aba ou o grupo sob o mouse, ou a tira. Só refaz a dica quando o texto ou o
@@ -2191,7 +2244,11 @@ pub unsafe fn mouse(ui: Ui, msg: u32, wparam: WPARAM, lparam: LPARAM) {
                 MOVED.set(true);
             }
             match DRAG.get() {
-                Drag::Tab(_) | Drag::Group { .. } => drag_tab(ui),
+                Drag::Tab(_) => {
+                    drag_tab(ui);
+                    drop_hint(ui, MOVED.get());
+                }
+                Drag::Group { .. } => drag_tab(ui),
                 Drag::Thumb(grab) => jump_to(ui, &strip, strip.scroll_for_thumb(x - grab)),
                 _ => {}
             }
@@ -2200,6 +2257,7 @@ pub unsafe fn mouse(ui: Ui, msg: u32, wparam: WPARAM, lparam: LPARAM) {
             let drag = DRAG.replace(Drag::Nothing);
             let hover = HOVER.replace(None);
             ReleaseCapture();
+            drop_hint(ui, false);
             match (drag, index) {
                 (Drag::Close(pressed), Some(index)) if on_close && id == Some(pressed) => close(ui, index),
                 (Drag::Toggle(pressed), Some(index)) if on_toggle && id == Some(pressed) => {

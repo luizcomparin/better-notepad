@@ -368,7 +368,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             toolbar::mouse_left(ui);
             tabs::mouse_left(ui);
         }
-        WM_CAPTURECHANGED => tabs::cancel_drag(),
+        WM_CAPTURECHANGED => tabs::cancel_drag(ui),
         WM_ERASEBKGND => return 1,
         WM_SETTINGCHANGE if theme::is_theme_change(lparam) => theme::apply(ui),
         WM_SYSCOLORCHANGE => theme::apply(ui),

@@ -42,7 +42,7 @@ Implementado, mas nunca testado no app real:
 - Grupos de abas: arrastar com o mouse de verdade (testado com mensagens enviadas ao app, inclusive soltar na pílula e arrastar o grupo) e os menus abertos com o mouse (testados pelo teclado). Recolher, expandir, cores, diálogo de nome, Ctrl+Tab e a gravação no banco foram vistos funcionando.
 - Imagens no texto: colar (print, imagem copiada do navegador, arquivo copiado no Explorer), para não mexer na área de transferência do usuário; a miniatura ao parar o mouse (criada no tamanho certo, mas some sem o mouse de verdade); arrastar uma imagem do Explorer (há teste automático simulando); Editar > Inserir imagem; salvar uma aba sem arquivo ou em outra pasta levando as imagens (testado sem janela, com arquivos de verdade); arrastar para mover e duplo clique no visualizador. Selos em `.md` e `.txt`, clique abrindo o visualizador, zoom pela roda, Esc, Backspace apagando o selo inteiro e Desfazer trazendo-o de volta foram vistos funcionando, por mensagens enviadas ao app.
 
-- Mandar abas para outra janela: arrastar e soltar sobre outra janela com o mouse de verdade (o script não move o cursor real, que é o que `WindowFromPoint` lê) e o menu com várias janelas abertas. Foram vistos, em janelas de teste, pelo menu aberto por teclado: uma aba com alteração não salva indo para outra janela com o texto e o cursor, tomando o lugar da aba vazia de lá e fechando a janela de origem; Mover para nova janela; e um arquivo pedido por outro processo, com o diálogo de selecionar pasta aberto, abrindo na mesma janela quando o diálogo fechou.
+- Mandar abas para outra janela: arrastar com o mouse de verdade e o menu com várias janelas abertas. Foram vistos, com a outra janela posta sob o cursor e o arrasto simulado por mensagens: a dica "Mover para: Sem título" junto ao mouse e a aba indo para lá ao soltar. Também foram vistos, em janelas de teste, pelo menu aberto por teclado: uma aba com alteração não salva indo para outra janela com o texto e o cursor, tomando o lugar da aba vazia de lá e fechando a janela de origem; Mover para nova janela; e um arquivo pedido por outro processo, com o diálogo de selecionar pasta aberto, abrindo na mesma janela quando o diálogo fechou.
 
 ## Limitações conhecidas
 
@@ -57,7 +57,7 @@ Implementado, mas nunca testado no app real:
 - Uma aba inativa cujo arquivo foi excluído só vira rascunho quando for ativada.
 - O histórico de desfazer se perde ao fechar a aba ou o app; o texto volta, os passos não.
 - Abas fechadas só podem ser reabertas enquanto a janela estiver aberta.
-- Aba mandada para outra janela perde o histórico de desfazer e o grupo, e vai sozinha: não dá para mandar um grupo inteiro de uma vez. Ao arrastar, nada indica que soltar ali manda a aba para a outra janela.
+- Aba mandada para outra janela perde o histórico de desfazer e o grupo, e vai sozinha: não dá para mandar um grupo inteiro de uma vez.
 - "ANSI" é sempre Windows-1252, mesmo em Windows de outro idioma.
 - Emojis aparecem em preto e branco.
 - Editar texto da direita para a esquerda (hebraico, árabe) é limitado no Scintilla com GDI.
